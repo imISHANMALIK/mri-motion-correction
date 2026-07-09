@@ -20,13 +20,8 @@
 
 \tcbuselibrary{breakable, skins}
 
-% ---- image search path: upload the "outputs" folder tree exactly as-is ----
-\graphicspath{
-  {outputs/02_mri_motion_simulation/}
-  {outputs/03_mri_classical_motion_correction/}
-  {outputs/04_mri_deep_learning_motion_correction/}
-  {./}
-}
+% ---- image search path: upload every PNG flat into an "images/" folder ----
+\graphicspath{{images/}{./}}
 
 % ============================== STYLE ======================================
 \definecolor{accent}{HTML}{1a3a5c}
@@ -250,7 +245,7 @@ translation held at $0$\,px throughout this sweep.}
 
 \begin{figure}[H]
   \centering
-  \includegraphics[width=0.95\textwidth]{motion_result_slice8_2.0deg.png}
+  \includegraphics[width=0.95\textwidth]{images/motion_result_slice8_2.0deg.png}
   \caption{\textbf{motion\_result\_slice8\_2.0deg.png} --- Slice 8 with a $2.0^\circ$ rotation
   applied to Segment 1: clean image, corrupted image, the $|{\rm clean}-{\rm corrupt}|$ artifact
   map, and a metrics readout panel (SSIM~$=0.868$, PSNR~$=29.6$\,dB). The artifact map makes
@@ -260,7 +255,7 @@ translation held at $0$\,px throughout this sweep.}
 
 \begin{figure}[H]
   \centering
-  \includegraphics[width=0.95\textwidth]{motion_sweep.png}
+  \includegraphics[width=0.95\textwidth]{images/motion_sweep.png}
   \caption{\textbf{motion\_sweep.png} --- Severity sweep across
   $0^\circ$--$10^\circ$ rotation. Top row: corrupted image at each angle. Bottom row: the
   corresponding artifact difference map. Ghosting is essentially invisible at $0^\circ$ and becomes
@@ -271,7 +266,7 @@ translation held at $0$\,px throughout this sweep.}
 
 \begin{figure}[H]
   \centering
-  \includegraphics[width=0.85\textwidth]{motion_metrics_curve.png}
+  \includegraphics[width=0.85\textwidth]{images/motion_metrics_curve.png}
   \caption{\textbf{motion\_metrics\_curve.png} --- SSIM, PSNR, and MSE plotted against rotation
   magnitude. All three metrics degrade monotonically with motion; the steepest quality loss occurs
   in the sub-$1^\circ$ range, meaning even very small inter-segment motion is already
@@ -319,7 +314,7 @@ motion measurably raises entropy).
 
 \begin{figure}[H]
   \centering
-  \includegraphics[width=0.85\textwidth]{autofocus_search_landscape.png}
+  \includegraphics[width=0.85\textwidth]{images/autofocus_search_landscape.png}
   \caption{\textbf{autofocus\_search\_landscape.png} --- EFC score as a function of candidate
   correction angle. The minimum of this curve (pink dotted line, $3.79^\circ$) sits almost exactly
   on the true injected motion (green dashed line, $4.0^\circ$), demonstrating that image entropy
@@ -329,7 +324,7 @@ motion measurably raises entropy).
 
 \begin{figure}[H]
   \centering
-  \includegraphics[width=0.95\textwidth]{autofocus_before_after.png}
+  \includegraphics[width=0.95\textwidth]{images/autofocus_before_after.png}
   \caption{\textbf{autofocus\_before\_after.png} --- Five-panel comparison for slice 8: clean
   ground truth, corrupted ($4.0^\circ$, SSIM~$=0.845$), autofocus-corrected
   (SSIM~$=0.958$), and the $|{\rm clean}-{\rm corrupted}|$ / $|{\rm clean}-{\rm corrected}|$
@@ -365,7 +360,7 @@ $0.94$--$0.98$ in every case.}
 
 \begin{figure}[H]
   \centering
-  \includegraphics[width=0.9\textwidth]{autofocus_sweep_benchmark.png}
+  \includegraphics[width=0.9\textwidth]{images/autofocus_sweep_benchmark.png}
   \caption{\textbf{autofocus\_sweep\_benchmark.png} --- Left: SSIM before (corrupted, dashed) vs.\
   after (corrected, solid) autofocus, across the full $0.5^\circ$--$10^\circ$ severity range. Right:
   angle estimation error at each severity. This curve is the non-learned reference benchmark that
@@ -429,7 +424,7 @@ segment represents, and the fixed ACS/calibration fraction from the reference sc
 
 \begin{figure}[H]
   \centering
-  \includegraphics[width=0.95\textwidth]{dl_training_pairs_sample.png}
+  \includegraphics[width=0.95\textwidth]{images/dl_training_pairs_sample.png}
   \caption{\textbf{dl\_training\_pairs\_sample.png} --- A sample of six generated training pairs.
   Top row: clean ground truth. Bottom row: the corresponding simulated corrupted version, with the
   randomly drawn rotation angle and corrupted segment printed above each panel.}
@@ -486,7 +481,7 @@ $0.0212$).
 
 \begin{figure}[H]
   \centering
-  \includegraphics[width=0.75\textwidth]{dl_training_curve.png}
+  \includegraphics[width=0.75\textwidth]{images/dl_training_curve.png}
   \caption{\textbf{dl\_training\_curve.png} --- Training vs.\ validation L1 loss over 25 epochs.
   Both curves fall together and plateau after roughly epoch 5--6, with no divergence between train
   and validation loss.}
@@ -524,7 +519,7 @@ PSNR; see the discussion below.}
 
 \begin{figure}[H]
   \centering
-  \includegraphics[width=0.95\textwidth]{dl_vs_classical_comparison.png}
+  \includegraphics[width=0.95\textwidth]{images/dl_vs_classical_comparison.png}
   \caption{\textbf{dl\_vs\_classical\_comparison.png} --- Held-out test slice, per-row comparison of
   clean ground truth, corrupted input, classical autofocus correction, deep-learning correction, and
   the $|{\rm clean}-{\rm deep\ learning}|$ residual map.}
@@ -670,7 +665,7 @@ k-space segment simultaneously.
 
 \begin{figure}[H]
   \centering
-  \includegraphics[width=0.95\textwidth]{translation_demo_comparison.png}
+  \includegraphics[width=0.95\textwidth]{images/translation_demo_comparison.png}
   \caption{\textbf{translation\_demo\_comparison.png} --- Slice 8, Segment 1 corrupted:
   clean image, rotation-only ($2.0^\circ$, SSIM~$=0.868$), pure X-shift ($6$\,px,
   SSIM~$=0.803$), and pure Y-shift ($6$\,px, SSIM~$=0.820$), each with its corresponding
@@ -682,7 +677,7 @@ k-space segment simultaneously.
 
 \begin{figure}[H]
   \centering
-  \includegraphics[width=0.9\textwidth]{translation_sweep.png}
+  \includegraphics[width=0.9\textwidth]{images/translation_sweep.png}
   \caption{\textbf{translation\_sweep.png} --- Severity sweep across $\{0,1,2,4,8,16\}$\,px
   (Table~\ref{tab:trans-sweep}). Rows 1--2: X-translation, corrupted image and artifact
   map. Rows 3--4: the same for Y-translation. Directly comparable to the rotation sweep in
@@ -693,7 +688,7 @@ k-space segment simultaneously.
 
 \begin{figure}[H]
   \centering
-  \includegraphics[width=0.85\textwidth]{translation_metrics_curve.png}
+  \includegraphics[width=0.85\textwidth]{images/translation_metrics_curve.png}
   \caption{\textbf{translation\_metrics\_curve.png} --- SSIM, PSNR, and MSE vs.\ translation
   magnitude, with X-direction and Y-direction plotted together on each axis. The X curve
   sits consistently below the Y curve for SSIM/PSNR (worse quality) at every shift from
@@ -704,7 +699,7 @@ k-space segment simultaneously.
 
 \begin{figure}[H]
   \centering
-  \includegraphics[width=0.85\textwidth]{combined_rotation_translation.png}
+  \includegraphics[width=0.85\textwidth]{images/combined_rotation_translation.png}
   \caption{\textbf{combined\_rotation\_translation.png} --- The realistic case: rotation
   ($2.0^\circ$) and translation ($4$, $4$\,px) applied to Segment 1 simultaneously
   (SSIM~$=0.823$, PSNR~$=25.6$\,dB), compared against the clean reference, with a metrics
