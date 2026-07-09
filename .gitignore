@@ -1,0 +1,11 @@
+# Raw MRI k-space data — too large for GitHub (500+ MB, exceeds the 100MB hard limit)
+data/raw/*.h5
+
+# OS / editor cruft
+.DS_Store
+.ipynb_checkpoints/
+__pycache__/
+*.pyc
+
+# Claude Code local session/tooling state
+.claude/

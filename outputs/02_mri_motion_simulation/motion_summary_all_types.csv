@@ -1,0 +1,20 @@
+Motion type,Magnitude,SSIM,PSNR (dB),MSE
+Rotation,0°,1.0,100.0,0.000000
+Rotation,0.5°,0.9078,35.95,0.000254
+Rotation,1°,0.8891,32.67,0.000541
+Rotation,2°,0.8676,29.6,0.001097
+Rotation,5°,0.8409,26.99,0.001999
+Rotation,10°,0.8252,26.04,0.002490
+X-translation,0px,1.0,100.0,0.000000
+X-translation,1px,0.9384,33.65,0.000431
+X-translation,2px,0.8747,29.15,0.001216
+X-translation,4px,0.7764,25.03,0.003140
+X-translation,8px,0.7555,23.0,0.005012
+X-translation,16px,0.7598,23.03,0.004978
+Y-translation,0px,1.0,100.0,0.000000
+Y-translation,1px,0.8809,32.94,0.000508
+Y-translation,2px,0.8628,30.18,0.000960
+Y-translation,4px,0.8327,27.58,0.001747
+Y-translation,8px,0.8125,25.95,0.002540
+Y-translation,16px,0.7963,24.83,0.003285
+Combined (rot + trans),"2.0° + (4.0,4.0)px",0.8227,25.58,0.002765
