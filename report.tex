@@ -30,7 +30,7 @@
 
 \pagestyle{fancy}
 \fancyhf{}
-\fancyhead[L]{\small\textit{MRI Motion Correction: Simulation, Classical \& Deep-Learning Recovery}}
+\fancyhead[L]{\small\textit{MRI Motion Correction: Physics-Based Simulation and Analysis}}
 \fancyhead[R]{\small\thepage}
 \renewcommand{\headrulewidth}{0.4pt}
 
@@ -45,7 +45,7 @@
 \title{
   \vspace{-1.5cm}
   {\Huge\bfseries MRI Motion Correction}\\[0.3cm]
-  {\Large From Physics-Based Simulation to Classical Autofocus and Deep Learning}
+  {\Large A Physics-Based Simulation Study of Rigid-Body Motion Artifacts}
 }
 \author{Ishan Malik}
 \date{\today}
@@ -56,18 +56,20 @@
 
 \begin{abstract}
 \noindent
-Patient motion during MRI acquisition desynchronizes the interleaved segments of k-space,
-producing ghosting and blurring artifacts that can render a scan non-diagnostic. This report
-documents an end-to-end study built on a single real brain MRI acquisition (Siemens Skyra 3T,
-AX-FLAIR, 20-channel head coil, 2-segment interleaved Turbo Spin Echo) provided by
-Ilias Giannakopoulos at NYU Langone. Starting from raw k-space and its acquisition-order logs,
-we (1) explore the raw data and reconstruction, (2) build a physics-accurate rigid-motion
-corruption simulator to manufacture ground-truth (clean, corrupted) image pairs, (3) implement a
-classical, non-learned correction method based on Entropy Focus Criterion (EFC) autofocus search,
-and (4) train a compact residual U-Net to learn corrupted-to-clean mappings directly. All four
-stages are quantitatively evaluated with SSIM, PSNR, and MSE, and the deep-learning model is
-benchmarked directly against the classical autofocus baseline on a held-out test slice never seen
-during training.
+Patient motion during MRI acquisition desynchronizes the real chronological order in which
+k-space lines are collected, producing ghosting and blurring artifacts that can render a scan
+non-diagnostic. This report documents an end-to-end study built on a single real brain MRI
+acquisition (Siemens Skyra 3T, AX-FLAIR, 20-channel head coil, 2-segment interleaved Turbo Spin
+Echo) provided by Ilias Giannakopoulos at NYU Langone. Starting from raw k-space and its
+acquisition-order logs, we (1) explore the raw data and reconstruction, and (2) build a
+physics-accurate, multi-state rigid-motion corruption simulator driven directly by the scanner's
+own acquisition-time index rather than an arbitrary segment label: the scan's real timeline is cut
+into several chronological motion states, each assigned an independently-drifting rigid-body pose
+(rotation and translation together, from the very first state), and every one of the 20 receive
+coils is corrupted consistently per state before being recombined via root-sum-of-squares. The
+method is validated on one slice across a motion-severity sweep, then applied unchanged --- using
+one shared physical motion trajectory --- to every slice for which acquisition-order data exists.
+Image quality is quantitatively evaluated with SSIM, PSNR, and MSE throughout.
 \end{abstract}
 
 \tableofcontents
@@ -85,11 +87,10 @@ between the acquisition of different k-space lines, the resulting image mixes an
 multiple positions, producing ghosting, blurring, and edge artifacts that can compromise diagnostic
 quality or require a costly repeat scan.
 
-This project builds, from a single real clinical acquisition, a complete pipeline to (a) understand
-why and how motion corrupts an image, (b) simulate that corruption in a physically faithful way so
-that ground truth is always available, (c) correct it with a classical, non-learned algorithm, and
-(d) correct it with a trained deep neural network --- then compare the two correction strategies
-honestly on data neither has seen.
+This project builds, from a single real clinical acquisition, a pipeline to (a) understand
+why and how motion corrupts an image, and (b) simulate that corruption in a physically faithful way
+so that ground truth is always available and the resulting degradation can be measured precisely
+across motion severity and across the imaged volume.
 
 \subsection{Dataset}
 \begin{infobox}[title=Dataset at a Glance]
@@ -99,11 +100,14 @@ honestly on data neither has seen.
   \item \textbf{Coil:} HeadNeck\_20 (20-channel receive array)
   \item \textbf{Raw file:} \code{file\_brain\_AXFLAIR\_200\_6002425.h5} --- ISMRMRD format, 530\,MB
   \item \textbf{k-space shape:} $16$ slices $\times$ $20$ coils $\times$ $640$ (frequency) $\times$ $320$ (phase)
-  \item \textbf{Reconstruction:} $320\times320$ root-sum-of-squares (RSS) magnitude images
+  \item \textbf{Reconstruction:} $320\times320$ root-sum-of-squares (RSS) magnitude images, one per
+        slice --- the file stores 16 separate, independent slice images, never merged together
   \item \textbf{Acquisition logs:} two CSV files recording, per k-space line, the exact acquisition
         time index (\code{AcqIdx}), slice (\code{Sli}), phase-encode line (\code{Lin}), and segment
         (\code{Seg}) --- one log for the motion-corrupted-style IMAGE scan, one for the
-        reference/calibration (ACS) scan
+        reference/calibration (ACS) scan. The IMAGE log has entries for 10 of the 16 slices
+        (0--9), 224 lines each; slices 10--15 have k-space and a clean image but no acquisition
+        timing, so no motion state can be assigned to them
   \item \textbf{Data courtesy of:} Ilias Giannakopoulos, NYU Langone Health
 \end{itemize}
 \end{infobox}
@@ -125,11 +129,20 @@ TIME ─────────────────────────
 structural detail; Segment 1 (odd echoes) samples the \emph{low} spatial-frequency lines that
 encode overall contrast. If the patient moves between the two segments, the two halves of k-space
 describe the brain at two different positions or orientations. Recombined into a single image, this
-inconsistency manifests as ghosting and blurring --- precisely the artifact this project simulates,
-detects, and attempts to correct.
+inconsistency manifests as ghosting and blurring --- precisely the artifact this project simulates.
+
+A closer look at the acquisition log, however, complicates the simple "first half vs.\ second
+half" picture this diagram suggests. Plotting every line's segment label against its true
+acquisition time index (\code{AcqIdx}) shows both \code{Seg 0} and \code{Seg 1} lines interleaved
+across the \emph{entire} scan, not concentrated in an early vs.\ late half. In other words,
+\code{Seg} is a hardware bookkeeping label for which echo train a line belongs to, not a marker of
+real elapsed time. Because a motion simulator's entire premise is "which lines were collected while
+the patient held one pose," grouping by \code{Seg} would silently misattribute lines to the wrong
+moment in time. Section~\ref{sec:multistate} replaces the segment label with the acquisition log's
+own chronological order (\code{AcqIdx}) as the basis for grouping k-space lines into motion states.
 
 \subsection{Project Pipeline}
-The work is organized into four Jupyter notebooks, each building on the previous one:
+The work is organized into two Jupyter notebooks, each building on the previous one:
 
 \begin{table}[H]
 \centering
@@ -140,15 +153,13 @@ The work is organized into four Jupyter notebooks, each building on the previous
 \midrule
 01 --- Data Explorer & Exploratory analysis & Load raw k-space and RSS reconstructions; visualize
   all slices, all coils, and the acquisition-order metadata that drives every later stage. \\
-02 --- Motion Simulation & Physics & Deliberately corrupt a clean scan by rotating/translating one
-  k-space segment, producing paired (clean, corrupted) data with known ground truth. \\
-03 --- Classical Correction & Entropy autofocus (no learning) & Blindly search for the rigid-body
-  correction that minimizes image entropy (Atkinson et al., 1997). \\
-04 --- Deep Learning Correction & Learned mapping (U-Net) & Train a neural network on many simulated
-  corrupted/clean pairs to directly predict the correction in a single forward pass. \\
+02 --- Motion Simulation & Physics & Cut each slice's real acquisition timeline into several
+  chronological motion states, assign each state its own rigid-body pose (rotation +
+  translation), and corrupt all 20 coils accordingly --- producing paired (clean, corrupted)
+  data with known ground truth, for one slice and then for every acquired slice. \\
 \bottomrule
 \end{tabular}
-\caption{The four-stage pipeline implemented in this project.}
+\caption{The two-stage pipeline implemented in this project.}
 \label{tab:pipeline}
 \end{table}
 
@@ -184,618 +195,300 @@ Reference scan image lines & remainder of the 1{,}360 logged readouts \\
 \end{table}
 
 \noindent Two findings from this stage directly shaped the rest of the project: (1) the IMAGE scan
-log cleanly splits every k-space line into Segment 0 vs.\ Segment 1 per slice, which is exactly the
-information needed to simulate inter-segment motion; and (2) the reference scan log identifies a
-fixed, protocol-constant band of 24 central ACS lines used for coil calibration, which later
-becomes a conditioning input to the deep-learning model.
+log gives, for every k-space line of 10 of the 16 slices, both a segment label and a true
+chronological acquisition index --- and, as shown above, only the latter corresponds to real time;
+and (2) the reference scan log identifies a fixed, protocol-constant band of 24 central ACS lines
+used for coil calibration.
 
 \newpage
 % ============================================================================
-\section{Physics-Based Motion Simulation (Notebook 2)}
+\section{Chronological Multi-State Motion Simulation (Notebook 2)}
+\label{sec:multistate}
 % ============================================================================
 
 \subsection{Method}
 Because the raw scan itself is motion-free, ground-truth (clean, corrupted) pairs must be
-manufactured. The simulator does this with a physically faithful procedure:
+manufactured. All quantities in this section refer to one slice's own 20-coil k-space and its own
+acquisition-log rows (slice 8, as in the original study) unless stated otherwise. The simulator
+proceeds in four stages:
 
 \begin{enumerate}[leftmargin=1.6em, itemsep=2pt]
-  \item Inverse-Fourier-transform each of the 20 coil k-spaces into complex images.
-  \item Apply a rigid-body transform (rotation $\theta$, translation $(t_x, t_y)$) to those images
-        --- rotating and shifting the real and imaginary parts independently, which is the correct
-        operation on complex MR image data.
-  \item Forward-Fourier-transform the moved images back to k-space.
-  \item Replace only the k-space columns belonging to the corrupted segment (Segment 0 or 1) with
-        the moved version; the untouched segment keeps its original, unmoved k-space lines.
-  \item Inverse-Fourier-transform and combine the 20 coils via root-sum-of-squares (RSS) to obtain
-        the final corrupted magnitude image.
+  \item \textbf{Chronological state assignment.} The slice's acquisition-log rows are sorted by
+        real collection order (\code{AcqIdx}) and cut into \code{N\_STATES} equal, time-contiguous
+        chunks (\code{N\_STATES}~$=6$ throughout this report) --- a free modelling choice, not
+        something the data dictates. Because every k-space line is recorded by all 20 coils
+        simultaneously, this grouping is a property of the line alone and is reused unchanged
+        across every coil.
+  \item \textbf{Motion trajectory.} Each state $s$ is assigned a rigid-body pose (rotation
+        $\theta_s$, translation $(\Delta x_s,\Delta y_s)$), generated as a random walk: state $0$
+        is defined as the untouched truth $(0,0,0)$, and every later state's pose is the previous
+        state's pose plus one small random step ($\sigma_\theta=1.0^\circ$,
+        $\sigma_{\Delta x,\Delta y}=1.5$\,px). This mimics a patient gradually drifting further
+        from their starting position over the course of the scan, and combines rotation and
+        translation \emph{from the first moved state onward}, rather than sweeping one motion
+        type at a time.
+  \item \textbf{Per-state, per-coil corruption.} For every state, each of the 20 coils' clean
+        images (from an inverse Fourier transform of that coil's k-space) is rotated and
+        translated by that state's pose --- rotating/shifting the real and imaginary parts
+        independently, the correct operation on complex MR image data --- forward-Fourier-transformed
+        back to k-space, and only the columns truly collected during that state's real time window
+        are copied into a composite corrupted k-space; the remaining columns are supplied by other
+        states (or left untouched, for state 0). Every state transforms the \emph{same} original
+        clean image, independently of the others --- states are parallel branches merged only by
+        column-swapping, not a sequential chain, so the final result does not depend on the order
+        in which states are processed.
+  \item \textbf{Reconstruction and scoring.} The composite corrupted k-space is inverse-Fourier-transformed
+        and the 20 coils combined via root-sum-of-squares (RSS) to obtain the corrupted magnitude
+        image, scored against the clean RSS reference with \textbf{SSIM}, \textbf{PSNR}, and
+        \textbf{MSE}.
 \end{enumerate}
 
-\noindent Image quality is then scored against the (known) clean reference using three standard
-metrics: \textbf{SSIM} (structural similarity, $1.0$ = identical), \textbf{PSNR} (peak
-signal-to-noise ratio in dB, higher = better), and \textbf{MSE} (pixel-level mean squared error,
-lower = better).
+\noindent This is a full 6-degree-of-freedom (in-plane rotation + 2-D translation), multi-state
+view of rigid-body motion, in the spirit of \cite{zaitsev2015,godenschweger2016}, and follows the
+general rigid-motion k-space correction framework of \cite{batchelor2005} in reverse (to corrupt
+rather than correct): rather than treating segment membership as a proxy for time and sweeping one
+motion type at a time, every motion state combines rotation and translation from the outset, and
+the model represents as many real, chronologically-grounded poses as desired, rather than being
+fixed at two.
 
 \subsection{Results}
-Working on slice 8 with Segment 1 (112 of 320 phase-encode lines, 35\%) corrupted, a rotation sweep
-across $\{0^\circ, 0.5^\circ, 1^\circ, 2^\circ, 5^\circ, 10^\circ\}$ produced the degradation curve
-in Table~\ref{tab:sim-sweep}: image quality falls off steeply even for sub-degree rotations, then
-degrades more gradually at larger angles as the artifact saturates.
+Slice 8's 224 logged lines span \code{AcqIdx} 16 to 2237 --- i.e., spread across the entire logged
+scan, consistent with the segment-interleaving finding in Section~1.3. Table~\ref{tab:trajectory}
+lists the six-state trajectory used for every result in this section: state 0 is the clean truth,
+and states 1--5 drift by a cumulative, fixed-seed random walk.
 
 \begin{table}[H]
 \centering
-\footnotesize
+\renewcommand{\arraystretch}{1.2}
+\begin{tabular}{@{}c c c c c@{}}
+\toprule
+\textbf{State} & \textbf{Lines} & \textbf{Rotation (°)} & \textbf{Trans.\ X (px)} & \textbf{Trans.\ Y (px)} \\
+\midrule
+0 & 38 &  0.000 &  0.000 &  0.000 \\
+1 & 38 &  0.126 & -0.198 &  0.961 \\
+2 & 37 &  0.231 & -1.002 &  1.503 \\
+3 & 37 &  1.535 &  0.419 &  0.447 \\
+4 & 37 &  0.269 & -0.516 &  0.509 \\
+5 & 37 & -2.056 & -0.844 & -1.359 \\
+\bottomrule
+\end{tabular}
+\caption{The six-state motion trajectory (rotation + translation, random-walk-generated) applied
+to slice 8 throughout Section~\ref{sec:multistate}, and reused unchanged in
+Section~\ref{sec:allslices}.}
+\label{tab:trajectory}
+\end{table}
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.95\textwidth]{images/nstate_line_assignment.png}
+  \caption{\textbf{nstate\_line\_assignment.png} --- Slice 8's 224 k-space lines, colored by which
+  of the six chronological states they fall into. Each color forms a solid, time-contiguous block
+  along the real acquisition-time axis, unlike the scattered \code{Seg 0}/\code{Seg 1} pattern
+  described in Section~1.3.}
+  \label{fig:nstate-assignment}
+\end{figure}
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.95\textwidth]{images/nstate_result_slice8_6states.png}
+  \caption{\textbf{nstate\_result\_slice8\_6states.png} --- Slice 8 corrupted by the six-state
+  trajectory of Table~\ref{tab:trajectory}, applied to all 20 coils: clean image, corrupted image,
+  the $|{\rm clean}-{\rm corrupt}|$ artifact map, and a metrics readout panel
+  (SSIM~$=0.7104$, PSNR~$=25.89$\,dB). The artifact map traces the brain's structural edges,
+  exactly where inter-state k-space inconsistency concentrates.}
+  \label{fig:nstate-result}
+\end{figure}
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.95\textwidth]{images/nstate_kspace_corruption_map.png}
+  \caption{\textbf{nstate\_kspace\_corruption\_map.png} --- Coil 0's k-space before and after
+  corruption. Colored vertical lines in the corrupted panel mark columns swapped in from a moved
+  state (color = originating state); the right panel shows the resulting per-column magnitude
+  change. In total, 186 of 320 columns (58.1\%) were replaced, across the five states with a
+  non-zero pose.}
+  \label{fig:nstate-kspace}
+\end{figure}
+
+\noindent To probe how motion severity scales, the same six-state trajectory \emph{shape}
+(Table~\ref{tab:trajectory}) is scaled by a single multiplier ranging from $0$ (no motion) to $8$
+(the trajectory magnified eight-fold), rather than sweeping one scalar rotation angle as in the
+original single-parameter study. Table~\ref{tab:severity-sweep} and
+Figures~\ref{fig:severity-sweep}--\ref{fig:severity-metrics} report the result.
+
+\begin{table}[H]
+\centering
 \renewcommand{\arraystretch}{1.25}
-\begin{tabular}{@{}c c c c c c c l@{}}
+\begin{tabular}{@{}c c c c l@{}}
 \toprule
-\textbf{Angle (°)} & \textbf{Trans X (px)} & \textbf{Trans Y (px)} & \textbf{Seg} & \textbf{SSIM} & \textbf{PSNR (dB)} & \textbf{MSE} & \textbf{Severity} \\
+\textbf{Severity factor} & \textbf{SSIM} & \textbf{PSNR (dB)} & \textbf{MSE} & \textbf{Severity} \\
 \midrule
-0.0  & 0.0 & 0.0 & 1 & 1.0000 & 100.00 & 0.000000 & None \\
-0.5  & 0.0 & 0.0 & 1 & 0.9078 & 35.95  & 0.000254 & Mild \\
-1.0  & 0.0 & 0.0 & 1 & 0.8891 & 32.67  & 0.000541 & Mild \\
-2.0  & 0.0 & 0.0 & 1 & 0.8676 & 29.60  & 0.001097 & Moderate \\
-5.0  & 0.0 & 0.0 & 1 & 0.8409 & 26.99  & 0.001999 & Moderate \\
-10.0 & 0.0 & 0.0 & 1 & 0.8252 & 26.04  & 0.002490 & Severe \\
+0.0 & 1.0000 & 100.00 & 0.000000 & None \\
+0.5 & 0.8168 & 30.33  & 0.000927 & Mild \\
+1.0 & 0.7104 & 25.89  & 0.002577 & Moderate \\
+2.0 & 0.5866 & 22.19  & 0.006044 & Moderate \\
+4.0 & 0.4878 & 19.75  & 0.010597 & Severe \\
+8.0 & 0.3893 & 17.52  & 0.017695 & Severe \\
 \bottomrule
 \end{tabular}
-\caption{Full sweep summary table, reproduced exactly from the notebook's own \S10 output:
-image quality vs.\ simulated inter-segment rotation, slice 8, Segment 1 corrupted,
-translation held at $0$\,px throughout this sweep.}
-\label{tab:sim-sweep}
+\caption{Image quality vs.\ motion severity, slice 8: the six-state trajectory of
+Table~\ref{tab:trajectory} scaled by each factor shown. Factor $1.0$ is the base trajectory
+reported in Figure~\ref{fig:nstate-result}.}
+\label{tab:severity-sweep}
 \end{table}
 
 \begin{figure}[H]
   \centering
-  \includegraphics[width=0.95\textwidth]{images/motion_result_slice8_2.0deg.png}
-  \caption{\textbf{motion\_result\_slice8\_2.0deg.png} --- Slice 8 with a $2.0^\circ$ rotation
-  applied to Segment 1: clean image, corrupted image, the $|{\rm clean}-{\rm corrupt}|$ artifact
-  map, and a metrics readout panel (SSIM~$=0.868$, PSNR~$=29.6$\,dB). The artifact map makes
-  visible exactly where the ghosting/blurring energy concentrates.}
-  \label{fig:sim-result}
+  \includegraphics[width=0.95\textwidth]{images/nstate_severity_sweep.png}
+  \caption{\textbf{nstate\_severity\_sweep.png} --- Severity sweep across the factors in
+  Table~\ref{tab:severity-sweep}. Top row: corrupted image at each factor. Bottom row: the
+  corresponding artifact difference map. Ghosting is invisible at factor $0$ and clearly
+  disruptive by factor $4$--$8$.}
+  \label{fig:severity-sweep}
 \end{figure}
 
 \begin{figure}[H]
   \centering
-  \includegraphics[width=0.95\textwidth]{images/motion_sweep.png}
-  \caption{\textbf{motion\_sweep.png} --- Severity sweep across
-  $0^\circ$--$10^\circ$ rotation. Top row: corrupted image at each angle. Bottom row: the
-  corresponding artifact difference map. Ghosting is essentially invisible at $0^\circ$ and becomes
-  clearly disruptive by $5^\circ$--$10^\circ$, illustrating the training-data diversity later fed to
-  the deep-learning model.}
-  \label{fig:sim-sweep}
-\end{figure}
-
-\begin{figure}[H]
-  \centering
-  \includegraphics[width=0.85\textwidth]{images/motion_metrics_curve.png}
-  \caption{\textbf{motion\_metrics\_curve.png} --- SSIM, PSNR, and MSE plotted against rotation
-  magnitude. All three metrics degrade monotonically with motion; the steepest quality loss occurs
-  in the sub-$1^\circ$ range, meaning even very small inter-segment motion is already
-  perceptually significant.}
-  \label{fig:sim-metrics}
+  \includegraphics[width=0.85\textwidth]{images/nstate_metrics_curve.png}
+  \caption{\textbf{nstate\_metrics\_curve.png} --- SSIM, PSNR, and MSE plotted against the
+  severity factor. All three metrics degrade monotonically; the steepest quality loss occurs
+  between factor $0$ and $1$ (the base trajectory), after which the curves flatten as the artifact
+  saturates.}
+  \label{fig:severity-metrics}
 \end{figure}
 
 \newpage
 % ============================================================================
-\section{Classical Motion Correction: Entropy Autofocus (Notebook 3)}
+\section{Extension: Motion Simulation Across All Ten Acquired Slices}
+\label{sec:allslices}
 % ============================================================================
 
 \subsection{Method}
-The classical baseline assumes \emph{no} knowledge of how the patient moved and instead
-\emph{searches} for the rigid-body correction that makes the reconstructed image sharpest. The
-key insight (Atkinson et al., \emph{IEEE Trans.\ Med.\ Imaging}, 1997) is that a correctly aligned
-MR image concentrates its energy into a compact set of clean edges, whereas motion smears that same
-energy into ghosting and blur. This "disorder" is measured with the \textbf{Entropy Focus
-Criterion (EFC)}:
+Section~\ref{sec:multistate}'s pipeline only ever touched slice 8. The acquisition log, however,
+has entries for ten of the sixteen slices in the raw HDF5 file (slices 0--9); the remaining six
+slices (10--15) have complete k-space and a clean reference image, but no acquisition-order log,
+so no chronological state assignment --- and therefore no motion simulation --- can be performed
+for them.
 
-\begin{equation}
-\mathrm{EFC} = -\sum_i b_i \ln(b_i), \qquad b_i = \frac{|I_i|}{B}, \qquad
-B = \sqrt{\textstyle\sum_i |I_i|^2}
-\label{eq:efc}
-\end{equation}
-
-\noindent where $I$ is the candidate image. \textbf{Lower EFC = sharper, more focused image}; no
-clean reference is required, which is precisely why this method is usable in the real world.
-
-The autofocus algorithm: (1) hypothesize a candidate correction angle $\theta$; (2) undo that
-rotation on the corrupted segment only, keeping the untouched segment's k-space lines fixed;
-(3) reconstruct the candidate image and score it with Eq.~\ref{eq:efc}; (4) repeat over a coarse
-angle grid, then refine locally around the best candidate with a bounded scalar optimizer
-(\code{scipy.optimize.minimize\_scalar}). The angle that minimizes EFC is the estimated correction
---- found with zero knowledge of the true injected rotation.
+For each of the ten logged slices, its own 224 lines are re-sorted by their own \code{AcqIdx}
+values and re-grouped into six chronological states exactly as in
+Section~\ref{sec:multistate}. Critically, the six-pose trajectory of Table~\ref{tab:trajectory} is
+reused \emph{unchanged} across every slice: all ten slices are interleaved acquisitions of one
+physical patient moving through one shared real timeline, not ten independently-moving patients,
+so inventing a fresh random trajectory per slice would misrepresent the physics. Each slice is
+otherwise processed completely independently --- no slice's k-space, image, or corrupted result is
+combined with, or depends on, another slice's. The raw HDF5 file stores 16 separate un-merged
+slice images to begin with (Section~1.2); this extension simply runs the unchanged
+Section~\ref{sec:multistate} recipe once per available slice and collects the results side by side.
 
 \subsection{Results}
-A known $4.0^\circ$ rotation was injected into Segment 1 of slice 8
-(SSIM dropped from $1.0$ to $0.845$, PSNR to $27.4$\,dB). Blind autofocus search recovered
-$3.786^\circ$ --- an error of only $0.214^\circ$ --- and applying that correction raised quality to
-\textbf{SSIM~$=0.958$, PSNR~$=38.9$\,dB} ($\Delta\mathrm{SSIM}=+0.113$,
-$\Delta\mathrm{PSNR}=+11.5$\,dB), fully consistent with the EFC values themselves
-($\mathrm{EFC}_{\text{clean}}=1288.6$ vs.\ $\mathrm{EFC}_{\text{corrupted}}=1292.0$, confirming
-motion measurably raises entropy).
-
-\begin{figure}[H]
-  \centering
-  \includegraphics[width=0.85\textwidth]{images/autofocus_search_landscape.png}
-  \caption{\textbf{autofocus\_search\_landscape.png} --- EFC score as a function of candidate
-  correction angle. The minimum of this curve (pink dotted line, $3.79^\circ$) sits almost exactly
-  on the true injected motion (green dashed line, $4.0^\circ$), demonstrating that image entropy
-  alone is enough to blindly localize the correction.}
-  \label{fig:autofocus-landscape}
-\end{figure}
-
-\begin{figure}[H]
-  \centering
-  \includegraphics[width=0.95\textwidth]{images/autofocus_before_after.png}
-  \caption{\textbf{autofocus\_before\_after.png} --- Five-panel comparison for slice 8: clean
-  ground truth, corrupted ($4.0^\circ$, SSIM~$=0.845$), autofocus-corrected
-  (SSIM~$=0.958$), and the $|{\rm clean}-{\rm corrupted}|$ / $|{\rm clean}-{\rm corrected}|$
-  artifact maps side by side. The corrected artifact map is visibly darker (lower residual error)
-  than the corrupted one.}
-  \label{fig:autofocus-before-after}
-\end{figure}
-
-\noindent The full procedure (corrupt $\rightarrow$ blind autofocus search $\rightarrow$ correct)
-was then repeated across a severity sweep to test how well the classical method holds up as motion
-grows (Table~\ref{tab:autofocus-sweep}, Figure~\ref{fig:autofocus-sweep}).
 
 \begin{table}[H]
 \centering
 \renewcommand{\arraystretch}{1.2}
 \begin{tabular}{@{}c c c c c@{}}
 \toprule
-\textbf{True angle (°)} & \textbf{Estimated angle (°)} & \textbf{Angle error (°)} & \textbf{SSIM before} & \textbf{SSIM after} \\
+\textbf{Slice} & \textbf{Lines} & \textbf{SSIM} & \textbf{PSNR (dB)} & \textbf{MSE} \\
 \midrule
-0.5  & 0.66 & 0.16 & 0.908 & 0.978 \\
-1.0  & 0.66 & 0.34 & 0.889 & 0.944 \\
-2.0  & 1.74 & 0.26 & 0.868 & 0.957 \\
-4.0  & 3.79 & 0.21 & 0.845 & 0.958 \\
-7.0  & 6.77 & 0.23 & 0.834 & 0.948 \\
-10.0 & 9.76 & 0.24 & 0.825 & 0.936 \\
+0 & 224 & 0.6702 & 24.48 & 0.003565 \\
+1 & 224 & 0.6626 & 24.27 & 0.003737 \\
+2 & 224 & 0.6620 & 24.37 & 0.003656 \\
+3 & 224 & 0.6777 & 25.07 & 0.003109 \\
+4 & 224 & 0.6801 & 25.25 & 0.002987 \\
+5 & 224 & 0.6948 & 25.68 & 0.002701 \\
+6 & 224 & 0.7027 & 25.85 & 0.002597 \\
+7 & 224 & 0.7032 & 25.85 & 0.002597 \\
+8 & 224 & 0.7104 & 25.89 & 0.002577 \\
+9 & 224 & 0.7120 & 25.76 & 0.002657 \\
+\midrule
+\textbf{Average} & --- & \textbf{0.6876} & \textbf{25.25} & --- \\
 \bottomrule
 \end{tabular}
-\caption{Classical autofocus benchmark across motion severities, slice 8, Segment 1 corrupted.
-Angle estimation error stays under $0.35^\circ$ at every severity tested, and SSIM is restored to
-$0.94$--$0.98$ in every case.}
-\label{tab:autofocus-sweep}
+\caption{Image quality across all ten slices with logged acquisition data, all corrupted by the
+identical six-state trajectory of Table~\ref{tab:trajectory}.}
+\label{tab:allslices}
 \end{table}
 
 \begin{figure}[H]
   \centering
-  \includegraphics[width=0.9\textwidth]{images/autofocus_sweep_benchmark.png}
-  \caption{\textbf{autofocus\_sweep\_benchmark.png} --- Left: SSIM before (corrupted, dashed) vs.\
-  after (corrected, solid) autofocus, across the full $0.5^\circ$--$10^\circ$ severity range. Right:
-  angle estimation error at each severity. This curve is the non-learned reference benchmark that
-  the deep-learning model in Section~\ref{sec:dl} is judged against.}
-  \label{fig:autofocus-sweep}
-\end{figure}
-
-\subsection{Limitations}
-\begin{itemize}[leftmargin=1.4em, itemsep=2pt]
-  \item Assumes purely \textbf{rigid} motion (a single rotation applied to an entire segment); real
-        patient motion (swallowing, mid-segment drift) can be non-rigid.
-  \item Assumes the \textbf{identity of the corrupted segment is known} (taken here from the CSV
-        log); a fully blind real-world scenario would also need to search over which lines moved.
-  \item The search here is \textbf{1-D (rotation only)}; extending to joint (rotation, $x$, $y$)
-        search is a 3-D grid, more expensive and more prone to local minima in the EFC landscape.
-  \item \textbf{Slow}: every candidate angle requires a full 20-coil IFFT/FFT reconstruction, so this
-        is not real-time.
-\end{itemize}
-
-\newpage
-% ============================================================================
-\section{Deep Learning Motion Correction (Notebook 4)}
-\label{sec:dl}
-% ============================================================================
-
-\subsection{Motivation and Data Strategy}
-Rather than searching for a correction angle one image at a time, a neural network can instead be
-shown many (corrupted, clean) example pairs and learn the general pattern of what "undoing motion
-ghosting" looks like. Once trained, it corrects a new corrupted image in a \emph{single forward
-pass} --- no iterative search required.
-
-Since only one real scan is available, training variety was manufactured through
-\textbf{physics-based data augmentation}: for every training slice, many random
-$(\text{rotation}, \text{translation}, \text{which segment moves})$ combinations were drawn and run
-through the exact same simulator from Section~3. Whole slices --- not random crops of the same
-slice --- were held out for validation and test, so the network is graded on brain anatomy it has
-genuinely never seen.
-
-\begin{table}[H]
-\centering
-\renewcommand{\arraystretch}{1.2}
-\begin{tabular}{@{}l l l@{}}
-\toprule
-\textbf{Split} & \textbf{Slices} & \textbf{Samples} \\
-\midrule
-Train      & 0--7 (8 slices) & 160 (20 augmentations / slice) \\
-Validation & 8               & 20 \\
-Test (held-out) & 9          & 20 \\
-\bottomrule
-\end{tabular}
-\caption{Train/validation/test split. Random rotations were drawn from $[-6^\circ, +6^\circ]$;
-every $N$-th sample was generated with zero motion so the network also learns to leave
-already-clean images alone.}
-\label{tab:dl-split}
-\end{table}
-
-Each training example carries a 4-channel input (the corrupted image, plus three constant metadata
-maps derived from the acquisition logs: which segment was corrupted, what fraction of k-space that
-segment represents, and the fixed ACS/calibration fraction from the reference scan) and a
-1-channel target (the clean image).
-
-\begin{figure}[H]
-  \centering
-  \includegraphics[width=0.95\textwidth]{images/dl_training_pairs_sample.png}
-  \caption{\textbf{dl\_training\_pairs\_sample.png} --- A sample of six generated training pairs.
-  Top row: clean ground truth. Bottom row: the corresponding simulated corrupted version, with the
-  randomly drawn rotation angle and corrupted segment printed above each panel.}
-  \label{fig:dl-pairs}
-\end{figure}
-
-\subsection{Model Architecture}
-A compact U-Net with \textbf{residual learning} was used: the network predicts a correction
-\emph{residual} that is added back onto the corrupted input channel, rather than predicting the
-clean image outright. This is the standard architecture for image-to-image medical imaging tasks;
-its skip connections let fine anatomical detail flow directly from encoder to decoder, while the
-bottleneck learns the broader pattern of what ghosting looks like.
-
-\begin{tcolorbox}[title=UNetMotionCorrector --- 1{,}949{,}985 trainable parameters, colback=gray!5]
-\begin{verbatim}
-Input (4ch, 320x320)
-   |
-   v
- enc1 (32ch)  -----------------------------------------------> skip -------+
-   | pool                                                                  |
-   v                                                                       |
- enc2 (64ch)  --------------------------------> skip ----------+          |
-   | pool                                                       |          |
-   v                                                             |          |
- enc3 (128ch) ------------------> skip --+                      |          |
-   | pool                                |                      |          |
-   v                                     |                      |          |
- bottleneck (256ch)                      |                      |          |
-   | upsample                            |                      |          |
-   v                                     |                      |          |
- dec3 (128ch)  <-- concat ---------------+                      |          |
-   | upsample                                                   |          |
-   v                                                             |          |
- dec2 (64ch)   <-- concat ---------------------------------------+          |
-   | upsample                                                               |
-   v                                                                        |
- dec1 (32ch)   <-- concat ---------------------------------------------------+
-   |
-   v
- 1x1 conv -> residual (1ch) -> + corrupted input -> output
-\end{verbatim}
-\end{tcolorbox}
-
-\noindent \textbf{Loss:} L1 (mean absolute pixel error) --- robust to occasional bright-pixel
-outliers and, unlike MSE, does not over-penalize small brightness mismatches, keeping edges sharper.
-\textbf{Optimizer:} Adam, learning rate $10^{-3}$. \textbf{Training:} 25 epochs, batch size 8, on
-Apple Silicon (MPS backend).
-
-\subsection{Training}
-Both training and validation L1 loss dropped sharply within the first two epochs and then
-plateaued, with validation loss tracking training loss closely throughout --- no evidence of
-overfitting on this small single-subject dataset (final train loss $0.0261$, final validation loss
-$0.0212$).
-
-\begin{figure}[H]
-  \centering
-  \includegraphics[width=0.75\textwidth]{images/dl_training_curve.png}
-  \caption{\textbf{dl\_training\_curve.png} --- Training vs.\ validation L1 loss over 25 epochs.
-  Both curves fall together and plateau after roughly epoch 5--6, with no divergence between train
-  and validation loss.}
-  \label{fig:dl-training-curve}
-\end{figure}
-
-\subsection{Evaluation on the Held-Out Test Slice}
-Slice 9 was never used during training or validation. Three conditions were compared: the
-uncorrected corrupted image, the classical entropy-autofocus method from Section~4, and the trained
-U-Net (a single forward pass, no search). Because classical autofocus requires dozens of full
-reconstructions \emph{per image}, it was evaluated on a 5-example subset of the test set for
-tractability, while the deep-learning model --- orders of magnitude faster per image, since it needs
-only one forward pass --- was evaluated on the full 20-example test set.
-
-\begin{table}[H]
-\centering
-\renewcommand{\arraystretch}{1.2}
-\begin{tabular}{@{}l c c l@{}}
-\toprule
-\textbf{Method} & \textbf{SSIM} & \textbf{PSNR (dB)} & \textbf{Evaluated on} \\
-\midrule
-Corrupted (no correction) & 0.8352 & 37.05 & Full test set ($n=20$) \\
-Deep learning (U-Net)     & 0.8391 & 28.68 & Full test set ($n=20$) \\
-\midrule
-Corrupted (no correction) & 0.8427 & 40.82 & Subset ($n=5$) \\
-Classical autofocus       & 0.8920 & 31.44 & Subset ($n=5$) \\
-Deep learning (U-Net)     & 0.8463 & 29.64 & Subset ($n=5$) \\
-\bottomrule
-\end{tabular}
-\caption{Held-out test-slice comparison (slice 9, never seen during training). On this subset the
-non-learned classical autofocus baseline clearly outperforms the trained U-Net on both SSIM and
-PSNR; see the discussion below.}
-\label{tab:dl-results}
-\end{table}
-
-\begin{figure}[H]
-  \centering
-  \includegraphics[width=0.95\textwidth]{images/dl_vs_classical_comparison.png}
-  \caption{\textbf{dl\_vs\_classical\_comparison.png} --- Held-out test slice, per-row comparison of
-  clean ground truth, corrupted input, classical autofocus correction, deep-learning correction, and
-  the $|{\rm clean}-{\rm deep\ learning}|$ residual map.}
-  \label{fig:dl-comparison}
-\end{figure}
-
-\subsection{Limitations}
-\begin{itemize}[leftmargin=1.4em, itemsep=2pt]
-  \item \textbf{Single-subject training data.} Every example --- train, validation, \emph{and}
-        test --- comes from one person's one scan. A model this narrow will not generalize to a
-        different head shape, coil setup, or scanner; real deployment needs many subjects.
-  \item \textbf{Simulated, not real, motion.} The network only ever saw the rigid-rotation
-        simulator's output. Real patient motion can be non-rigid; the model has never seen that.
-  \item \textbf{Small dataset, short training run.} 160 training examples and 25 epochs are enough
-        to prove the concept works, not enough to be clinically useful --- scaling augmentation
-        count and epochs, alongside real multi-subject data and a proper GPU, is the natural next
-        step.
-  \item \textbf{The ACS-fraction conditioning channel is currently constant} across all examples
-        (single fixed acquisition protocol); it becomes genuinely informative only once training
-        spans multiple protocols.
-\end{itemize}
-
-\newpage
-% ============================================================================
-\section{Addendum --- Experiment 1: Translational Motion Extension}
-\label{sec:translation-addendum}
-% ============================================================================
-\textit{Added and executed July 8, 2026, following a suggestion from the project PI. This
-section extends Notebook 2 (\code{02\_mri\_motion\_simulation.ipynb}) as new material
-appended at the end of that notebook --- everything reported in Sections~1--4 above is
-unchanged.}
-
-\subsection{Motivation}
-Every experiment reported in Section~3 swept \textbf{rotation} only. Our PI pointed out
-that real patient motion is essentially never a pure rotation --- it is a mix of small
-rigid \textbf{translations} (the head sliding, sagging, or drifting a few millimetres
-inside the coil) \emph{and} rotations. This addendum fills that gap by simulating,
-visualizing, and quantifying translational motion along the \textbf{X (frequency-encode)}
-and \textbf{Y (phase-encode)} axes, independently and in combination with rotation.
-
-\begin{infobox}[title=Note on this section's figures]
-No new physics code was required: \code{apply\_rigid\_motion()} and
-\code{simulate\_motion\_corruption()} already accepted \code{trans\_x\_px}/\code{trans\_y\_px}
-arguments (Section~3); every prior sweep simply never exercised that path. The four figures
-below were produced by new cells (\S11--\S17) appended to
-\code{02\_mri\_motion\_simulation.ipynb}, which have now been executed end to end. To render
-them here, upload the four PNGs named in each caption below --- plus
-\code{motion\_summary\_all\_types.csv} --- into \code{outputs/02\_mri\_motion\_simulation/}
-in this Overleaf project; the \code{\textbackslash graphicspath} already set up at the top of
-this document points there, so no other change is needed.
-\end{infobox}
-
-\subsection{Method}
-By the \textbf{Fourier shift theorem}, translating an image by $(\Delta x, \Delta y)$ is
-equivalent to multiplying its k-space by a linear phase ramp
-$e^{-i2\pi(k_x\Delta x + k_y \Delta y)}$ --- a pure \emph{phase} change, with no effect on
-k-space \emph{magnitude}. This is qualitatively different from rotation, which performs a
-genuine 2-D interpolation/rotation of the k-space grid and therefore redistributes
-magnitude between samples. The two motion types are therefore expected to leave visually
-distinct ghosting signatures, which the new figures below examine empirically.
-
-On top of the existing rotation-only pipeline, this addendum adds:
-\begin{itemize}[leftmargin=1.4em, itemsep=2pt]
-  \item A pixel-shift severity sweep, $\{0, 1, 2, 4, 8, 16\}$\,px, applied along X and along
-        Y independently, with rotation held at $0^\circ$ --- mirroring the existing
-        \code{SWEEP\_ANGLES} sweep from Section~3, but in translation.
-  \item A single-example demo isolating a pure $6$\,px X-shift vs.\ a pure $6$\,px Y-shift,
-        scored against the same clean reference used throughout Section~3.
-  \item A \textbf{combined} rotation + translation demo (rotation held at the Control
-        Panel's \code{ROTATION\_DEG}, plus a $(4,4)$\,px translation) --- the realistic
-        case, since actual patient motion is rarely one or the other in isolation.
-  \item SSIM / PSNR / MSE curves plotted against translation magnitude, directly comparable
-        in style to the rotation curve in Figure~\ref{fig:sim-metrics}.
-  \item A master summary table (saved as \code{motion\_summary\_all\_types.csv}) merging
-        every motion type simulated in the notebook: rotation, X-translation,
-        Y-translation, and the combined case.
-\end{itemize}
-
-\subsection{Results}
-All results below are for slice 8, Segment 1 corrupted (identical setup to Section~3),
-executed July 8, 2026.
-
-\begin{table}[H]
-\centering
-\renewcommand{\arraystretch}{1.2}
-\begin{tabular}{@{}c c c c c@{}}
-\toprule
-\textbf{Shift (px)} & \textbf{SSIM (X)} & \textbf{PSNR (X, dB)} & \textbf{SSIM (Y)} & \textbf{PSNR (Y, dB)} \\
-\midrule
-0  & 1.0000 & 100.0 & 1.0000 & 100.0 \\
-1  & 0.9384 & 33.7  & 0.8809 & 32.9  \\
-2  & 0.8747 & 29.1  & 0.8628 & 30.2  \\
-4  & 0.7764 & 25.0  & 0.8327 & 27.6  \\
-8  & 0.7555 & 23.0  & 0.8125 & 26.0  \\
-16 & 0.7598 & 23.0  & 0.7963 & 24.8  \\
-\bottomrule
-\end{tabular}
-\caption{Image quality vs.\ pure translation magnitude, X (frequency-encode) vs.\ Y
-(phase-encode) direction, slice 8, Segment 1 corrupted, rotation held at $0^\circ$.}
-\label{tab:trans-sweep}
-\end{table}
-
-\begin{table}[H]
-\centering
-\renewcommand{\arraystretch}{1.2}
-\begin{tabular}{@{}l c c@{}}
-\toprule
-\textbf{Condition} & \textbf{SSIM} & \textbf{PSNR (dB)} \\
-\midrule
-Rotation only ($2.0^\circ$)                 & 0.8676 & 29.60 \\
-X-shift only ($6$\,px)                      & 0.8028 & 23.89 \\
-Y-shift only ($6$\,px)                      & 0.8202 & 26.54 \\
-Combined ($2.0^\circ$ + $4,4$\,px)          & 0.8227 & 25.58 \\
-\bottomrule
-\end{tabular}
-\caption{Rotation-only vs.\ single-axis translation-only vs.\ combined rigid motion, slice 8,
-Segment 1 corrupted.}
-\label{tab:trans-combined}
-\end{table}
-
-\noindent Two findings stand out. \textbf{First, X- and Y-translation degrade image
-quality asymmetrically}: at every shift magnitude tested, a shift along X
-(frequency-encode/readout) hurts SSIM/PSNR more than an equal shift along Y
-(phase-encode) --- e.g.\ at $4$\,px, SSIM falls to $0.776$ (X) vs.\ $0.833$ (Y); at
-$8$\,px, $0.756$ (X) vs.\ $0.813$ (Y). This is consistent with X and Y playing physically
-different roles in this pulse sequence, and echoes the encoding-direction sensitivity
-differences discussed in \cite{zaitsev2015,godenschweger2016}. \textbf{Second, the X-curve
-is non-monotonic}: SSIM ticks back up slightly from $8$\,px ($0.7555$) to $16$\,px
-($0.7598$) instead of continuing to fall, most likely a wraparound/aliasing artifact of
-this simulator's finite-FOV, discrete shift implementation at large displacements rather
-than a genuine quality improvement --- worth flagging rather than smoothing over.
-
-On this slice, a pure $6$\,px translation in either direction (SSIM $0.803$--$0.820$)
-degrades the image \emph{more} than the $2.0^\circ$ rotation used throughout Section~3
-(SSIM $0.868$), suggesting translation is, per unit of Control-Panel motion "magnitude",
-the more damaging artifact class here. The combined rotation+translation case
-(SSIM $0.8227$) does not simply stack the two single-axis penalties: it lands between the
-rotation-only and X-shift-only scores, closer to the Y-shift-only result, indicating some
-(not purely additive) interaction between the two motion sources when they act on the same
-k-space segment simultaneously.
-
-\subsection{New Figures}
-
-\begin{figure}[H]
-  \centering
-  \includegraphics[width=0.95\textwidth]{images/translation_demo_comparison.png}
-  \caption{\textbf{translation\_demo\_comparison.png} --- Slice 8, Segment 1 corrupted:
-  clean image, rotation-only ($2.0^\circ$, SSIM~$=0.868$), pure X-shift ($6$\,px,
-  SSIM~$=0.803$), and pure Y-shift ($6$\,px, SSIM~$=0.820$), each with its corresponding
-  $|{\rm clean}-{\rm corrupted}|$ artifact map. This is the first direct visual
-  side-by-side of rotational vs.\ translational ghosting in this project, and shows the
-  X-shift produces the visually largest artifact of the three.}
-  \label{fig:trans-demo}
+  \includegraphics[width=0.72\textwidth]{images/allslices_gallery.png}
+  \caption{\textbf{allslices\_gallery.png} --- One row per slice (0--9): clean image, corrupted
+  image (SSIM/PSNR annotated), and the $|{\rm clean}-{\rm corrupt}|$ artifact map. Every row uses
+  the same six-state trajectory (Table~\ref{tab:trajectory}); only each slice's own anatomy and own
+  line-to-state assignment differ.}
+  \label{fig:allslices-gallery}
 \end{figure}
 
 \begin{figure}[H]
   \centering
-  \includegraphics[width=0.9\textwidth]{images/translation_sweep.png}
-  \caption{\textbf{translation\_sweep.png} --- Severity sweep across $\{0,1,2,4,8,16\}$\,px
-  (Table~\ref{tab:trans-sweep}). Rows 1--2: X-translation, corrupted image and artifact
-  map. Rows 3--4: the same for Y-translation. Directly comparable to the rotation sweep in
-  Figure~\ref{fig:sim-sweep}; the X-translation artifact maps are visibly brighter (more
-  residual error) than Y at matched pixel magnitude.}
-  \label{fig:trans-sweep}
+  \includegraphics[width=0.95\textwidth]{images/allslices_metrics.png}
+  \caption{\textbf{allslices\_metrics.png} --- SSIM, PSNR, and MSE plotted per slice
+  (Table~\ref{tab:allslices}). Quality is fairly consistent across the volume (SSIM range
+  $0.662$--$0.712$), which is expected since every slice shares the same underlying motion events,
+  only redistributed across each slice's own 224 lines.}
+  \label{fig:allslices-metrics}
 \end{figure}
 
-\begin{figure}[H]
-  \centering
-  \includegraphics[width=0.85\textwidth]{images/translation_metrics_curve.png}
-  \caption{\textbf{translation\_metrics\_curve.png} --- SSIM, PSNR, and MSE vs.\ translation
-  magnitude, with X-direction and Y-direction plotted together on each axis. The X curve
-  sits consistently below the Y curve for SSIM/PSNR (worse quality) at every shift from
-  $1$--$8$\,px, quantifying the frequency-encode vs.\ phase-encode asymmetry reported in
-  Table~\ref{tab:trans-sweep}; both curves flatten out by $8$--$16$\,px.}
-  \label{fig:trans-metrics}
-\end{figure}
-
-\begin{figure}[H]
-  \centering
-  \includegraphics[width=0.85\textwidth]{images/combined_rotation_translation.png}
-  \caption{\textbf{combined\_rotation\_translation.png} --- The realistic case: rotation
-  ($2.0^\circ$) and translation ($4$, $4$\,px) applied to Segment 1 simultaneously
-  (SSIM~$=0.823$, PSNR~$=25.6$\,dB), compared against the clean reference, with a metrics
-  panel summarizing SSIM/PSNR/MSE for the rotation-only, X-only, Y-only, and combined
-  conditions side by side (values in Table~\ref{tab:trans-combined}).}
-  \label{fig:trans-combined}
-\end{figure}
-
-\subsection{Related Work Consulted for This Extension}
-The following literature motivated modelling translation alongside rotation, and is now
-cited directly in the updated \code{02\_mri\_motion\_simulation.ipynb}:
-\begin{itemize}[leftmargin=1.4em, itemsep=2pt]
-  \item Zaitsev, Maclaren, \& Herbst (2015) establish that clinically relevant head motion
-        is full 6-DOF rigid body (3 rotations + 3 translations), not rotation alone
-        \cite{zaitsev2015}.
-  \item Godenschweger et al.\ (2016) review prospective/retrospective correction methods
-        that explicitly model translation and rotation jointly \cite{godenschweger2016}.
-  \item Batchelor et al.\ (2005) provide the general matrix formulation of rigid-body
-        (rotation + translation) k-space motion correction that this project's
-        \code{apply\_rigid\_motion} is a simplified, single-segment special case of
-        \cite{batchelor2005}.
-  \item Van der Kouwe, Benner, \& Dale (2006) demonstrate real-time 6-DOF motion tracking
-        in which translation dominates short-timescale drift \cite{vanderkouwe2006}.
-\end{itemize}
-
-\subsection{Status and Next Steps}
-This addendum has now been executed end-to-end (July 8, 2026); Tables~\ref{tab:trans-sweep}
-and~\ref{tab:trans-combined} and the four figures above report real, measured
-SSIM/PSNR/MSE values, not placeholders, and the full per-condition results are archived in
-\code{motion\_summary\_all\_types.csv}. Natural next steps building on this result:
-\begin{itemize}[leftmargin=1.4em, itemsep=2pt]
-  \item Repeat the X-vs-Y pixel-shift sweep across a range of slices (not just slice 8) to
-        check whether the observed frequency-encode/phase-encode asymmetry is a property of
-        this slice's anatomy or a general property of the acquisition's segment structure.
-  \item Investigate the non-monotonic X-translation SSIM uptick at $16$\,px (Table~\ref{tab:trans-sweep})
-        to confirm it is a wraparound/aliasing artifact of the shift implementation rather
-        than a modelling bug.
-  \item Notebook 4's deep-learning training data already draws random translations
-        (Section~5, $[-\texttt{TRANS\_MAX\_PX}, +\texttt{TRANS\_MAX\_PX}]$) alongside
-        rotations, so the U-Net has implicitly seen translational motion --- but its
-        evaluation in Table~\ref{tab:dl-results} was never broken down by motion type. A
-        useful follow-up is re-scoring the existing trained model separately on
-        rotation-dominated vs.\ translation-dominated test examples to see whether the
-        X-vs-Y asymmetry found here also shows up in the learned model's errors.
-\end{itemize}
+\noindent Average image quality across all ten slices is SSIM~$=0.688$, PSNR~$=25.25$\,dB
+(Table~\ref{tab:allslices}), with a narrow spread despite each slice's own lines landing in the
+shared six states at slightly different relative proportions.
 
 \newpage
 % ============================================================================
 \section{Discussion and Conclusion}
 % ============================================================================
-This project's most important --- and most honest --- result is in Table~\ref{tab:dl-results}: on
-this single-subject, short-training-run setup, the \textbf{classical, non-learned entropy-autofocus
-method outperformed the deep-learning model} on the held-out test slice (SSIM $0.892$ vs.\ $0.846$;
-PSNR $31.4$\,dB vs.\ $29.6$\,dB). The U-Net did improve marginally on the raw corrupted baseline in
-SSIM ($0.835 \rightarrow 0.839$ on the full test set), but that margin is small, and PSNR actually
-regressed relative to the uncorrected image. This is a meaningful, expected finding rather than a
-failure of the approach: a network trained on 160 augmented examples from a single subject, for 25
-epochs, has neither the data diversity nor the training budget to out-generalize an
-algorithm that gets to run a fresh, targeted optimization on every single test image. It confirms
-exactly the point the classical baseline was built to make: \emph{any} learned motion-correction
-model should be judged against this non-learned reference curve, not merely against the uncorrupted
-baseline --- and here, it has not yet cleared that bar.
+This project's central result is that a small number of chronologically-grounded rigid-body poses
+--- derived directly from the scanner's own acquisition-order log rather than an arbitrary segment
+label, and applied consistently across every receive coil --- is sufficient to reproduce
+clinically-recognisable ghosting/blurring artifacts with a controllable, physically-motivated
+severity. A first check of the acquisition log (Section~1.3) showed the sequence's \code{Seg
+0}/\code{Seg 1} label does not correspond to any contiguous span of real time, which would have
+made a segment-based corruption model an arbitrary one rather than one that could be interpreted as
+"the patient held a pose for this span of time." Re-deriving motion states from \code{AcqIdx}
+instead fixes that: each state is a genuine, contiguous, real-time interval, as many of which as
+desired (\code{N\_STATES}, here $6$) can be modelled, each carrying a combined rotation-and-translation
+pose from the outset, rather than requiring separate rotation-only, translation-only, and combined
+experiments as in the original approach.
 
-The practical trade-off between the two approaches remains real, however: classical autofocus needs
-a full per-coil reconstruction for every candidate angle it evaluates (tens of seconds to minutes
-per image), while the trained U-Net corrects an image in a single forward pass in a fraction of a
-second. Closing the accuracy gap while keeping that speed advantage --- via more augmented data,
-longer training, multi-subject data, and joint rotation+translation modeling --- is the clear next
-step for this line of work.
+The severity sweep (Table~\ref{tab:severity-sweep}) shows the same steep-then-saturating
+degradation pattern seen in the original single-parameter sweep: SSIM falls sharply between factor
+$0$ and $1$ and more gradually beyond that, confirming that even a fairly modest cumulative drift
+(state-to-state steps of only $\sim\!1^\circ$ / $\sim\!1.5$\,px) already produces a moderately
+damaging artifact (SSIM~$\approx 0.71$ at the base trajectory magnitude). Extending the identical
+trajectory across all ten slices with logged acquisition data (Section~\ref{sec:allslices}) shows
+the damage is fairly uniform across the volume (SSIM range $0.662$--$0.712$), which is expected
+since every slice shares the same physical motion events, only redistributed across each slice's
+own 224 lines.
+
+Two limitations are worth flagging directly. First, six of the sixteen slices in the raw file
+(10--15) have no acquisition-order log and were therefore excluded from every experiment in this
+report --- not because they are unaffected by motion, but because the data needed to know which of
+their lines belong to which time window does not exist in the files provided. Second, the motion
+trajectory itself is synthetic (a fixed-seed random walk) standing in for an unmeasured real
+patient trajectory; the method's realism rests on the acquisition \emph{timing} being real, not on
+the trajectory being real. Real-time navigator-based tracking, e.g.\ the cloverleaf-navigator
+approach of \cite{vanderkouwe2006}, would be one way to supply a genuine measured trajectory
+instead of a synthetic one in future work.
 
 \subsection{Summary}
 \begin{itemize}[leftmargin=1.4em, itemsep=2pt]
-  \item A physically accurate rigid-motion simulator was built directly from real k-space and its
-        acquisition-order logs, producing graded ground-truth (clean, corrupted) pairs from
-        $0^\circ$ to $10^\circ$ of injected motion.
-  \item A classical Entropy Focus Criterion autofocus search recovered injected rotations to within
-        $0.16^\circ$--$0.34^\circ$ across all tested severities, restoring SSIM to $0.94$--$0.98$.
-  \item A residual U-Net was trained on 160 physics-simulated augmented examples and evaluated on a
-        genuinely held-out test slice; it modestly improved on the uncorrected baseline but did not
-        surpass the classical baseline under this project's data and compute budget.
-  \item All four notebooks, the trained model weights, and every figure referenced in this report
-        are available in the project repository under \code{notebooks/}, \code{data/models/}, and
-        \code{outputs/} respectively.
+  \item Motion states are now derived from the scanner's own real chronological acquisition order
+        (\code{AcqIdx}), not from the \code{Seg} bookkeeping label, after confirming the two do not
+        correspond to the same thing.
+  \item Every motion state combines rotation and translation in a single random-walk pose, applied
+        consistently across all 20 receive coils, rather than sweeping one motion type at a time.
+  \item A severity sweep ($0\times$--$8\times$ the base trajectory) on slice 8 reproduces the same
+        steep-then-saturating SSIM/PSNR degradation pattern as the original study, with SSIM
+        falling to $0.71$ at the base trajectory magnitude.
+  \item The identical trajectory was applied, independently, to all ten slices for which
+        acquisition-order data exists, showing consistently graded (never merged) degradation
+        across the imaged volume (average SSIM $0.688$, PSNR $25.25$\,dB).
+  \item Both notebooks and every figure referenced in this report are available in the project
+        repository under \code{notebooks/} and \code{outputs/} respectively.
 \end{itemize}
 
 \vspace{0.5cm}
 \begin{thebibliography}{9}
-\bibitem{atkinson1997}
-Atkinson, D., Hill, D. L. G., Stoyle, P. N. R., Summers, P. E., \& Keevil, S. F. (1997).
-\emph{Automatic correction of motion artifacts in magnetic resonance images using an entropy
-focus criterion.} IEEE Transactions on Medical Imaging, 16(6), 903--910.
-
-\bibitem{ronneberger2015}
-Ronneberger, O., Fischer, P., \& Brox, T. (2015).
-\emph{U-Net: Convolutional Networks for Biomedical Image Segmentation.} MICCAI 2015.
-
 \bibitem{data}
 Brain AX-FLAIR k-space dataset, Siemens Skyra 3T, 20-channel head coil.
 Courtesy of Ilias Giannakopoulos, NYU Langone Health.
