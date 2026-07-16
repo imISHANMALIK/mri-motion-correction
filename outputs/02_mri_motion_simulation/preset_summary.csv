@@ -1,0 +1,7 @@
+Preset,Rotation (deg),Trans X (px),Trans Y (px),Shift (mm),SSIM,PSNR (dB),MSE,Analogue
+None,0.0,0.0,0.0,0.0,1.0,100.0,0.000000,Reference — perfectly still
+Micro-drift,0.3,0.3,0.2,0.25,0.8555,30.35,0.000923,Continuous calm drift (breathing)
+Mild,0.8,1.0,0.6,0.8,0.6869,23.55,0.004418,A swallow / small jaw movement
+Moderate,1.5,2.0,1.5,1.72,0.5815,20.15,0.009669,A small deliberate head adjustment
+Noticeable,3.0,3.5,2.5,2.96,0.51,18.08,0.015543,"Talking, or shifting to get comfortable"
+Severe,5.0,5.0,4.0,4.4,0.4437,16.79,0.020954,"A sudden jerk, cough, or startle"
