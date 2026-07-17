@@ -58,18 +58,16 @@
 \noindent
 Patient motion during MRI acquisition desynchronizes the real chronological order in which
 k-space lines are collected, producing ghosting and blurring artifacts that can render a scan
-non-diagnostic. This report documents an end-to-end study built on a single real brain MRI
-acquisition (Siemens Skyra 3T, AX-FLAIR, 20-channel head coil, 2-segment interleaved Turbo Spin
-Echo) provided by Ilias Giannakopoulos at NYU Langone. Starting from raw k-space and its
-acquisition-order logs, we (1) explore the raw data and reconstruction, and (2) build a
-physics-accurate, multi-state rigid-motion corruption simulator driven directly by the scanner's
-own acquisition-time index rather than an arbitrary segment label: the scan's real timeline is cut
-into several chronological motion states, each assigned an independently-drifting rigid-body pose
-(rotation and translation together, from the very first state), and every one of the 20 receive
-coils is corrupted consistently per state before being recombined via root-sum-of-squares. The
-method is validated on one slice across a motion-severity sweep, then applied unchanged --- using
-one shared physical motion trajectory --- to every slice for which acquisition-order data exists.
-Image quality is quantitatively evaluated with SSIM, PSNR, and MSE throughout.
+non-diagnostic. This report documents a study built on a single real brain MRI acquisition
+(Siemens Skyra 3T, AX-FLAIR, 20-channel head coil, 2-segment interleaved Turbo Spin Echo) provided
+by Ilias Giannakopoulos at NYU Langone. Starting from the raw k-space and its pre-computed
+reconstruction, we (1) explore the raw data end to end, then simulate rigid-body motion corruption
+at two different stages of the imaging pipeline using the same six realistic, hand-picked
+(rotation, translation) poses --- from no motion to severe --- throughout: (2) directly on the
+final, coil-combined reconstructed image, and (3) one step earlier, on the raw per-coil k-space of
+all 20 receive coils individually, before recombination. Both simulations act on the same slice and
+the same six poses, so their outputs are directly comparable side by side, showing what a given
+magnitude of head motion does to the finished picture and to the underlying raw data feeding it.
 \end{abstract}
 
 \tableofcontents
@@ -85,12 +83,12 @@ image is not captured in a single instant --- it is assembled line-by-line in \e
 Fourier domain) over a scan that can last several minutes. If the patient moves even slightly
 between the acquisition of different k-space lines, the resulting image mixes anatomy from
 multiple positions, producing ghosting, blurring, and edge artifacts that can compromise diagnostic
-quality or require a costly repeat scan.
+quality or require a costly repeat scan \cite{zaitsev2015,godenschweger2016}.
 
 This project builds, from a single real clinical acquisition, a pipeline to (a) understand
-why and how motion corrupts an image, and (b) simulate that corruption in a physically faithful way
-so that ground truth is always available and the resulting degradation can be measured precisely
-across motion severity and across the imaged volume.
+why and how motion corrupts an image, and (b) simulate that corruption directly and
+transparently --- at the level of the finished image and, one step earlier, at the level of the raw
+per-coil data --- so that ground truth is always available for a known, controlled cause.
 
 \subsection{Dataset}
 \begin{infobox}[title=Dataset at a Glance]
@@ -136,36 +134,39 @@ half" picture this diagram suggests. Plotting every line's segment label against
 acquisition time index (\code{AcqIdx}) shows both \code{Seg 0} and \code{Seg 1} lines interleaved
 across the \emph{entire} scan, not concentrated in an early vs.\ late half. In other words,
 \code{Seg} is a hardware bookkeeping label for which echo train a line belongs to, not a marker of
-real elapsed time. Because a motion simulator's entire premise is "which lines were collected while
-the patient held one pose," grouping by \code{Seg} would silently misattribute lines to the wrong
-moment in time. Section~\ref{sec:multistate} replaces the segment label with the acquisition log's
-own chronological order (\code{AcqIdx}) as the basis for grouping k-space lines into motion states.
+real elapsed time, and reconstructing exactly which lines were collected under which pose would
+require that real per-line timing. Rather than attempt that reconstruction, the two simulation
+notebooks in this project (Sections~\ref{sec:imagespace} and~\ref{sec:coilkspace}) take a simpler,
+directly interpretable approach: apply one rigid-body pose to an entire slice (or, in
+Section~\ref{sec:coilkspace}, to each coil's entire k-space) at a time, so that the resulting
+corruption is easy to attribute to a known, controlled cause rather than an inferred timing model.
 
 \subsection{Project Pipeline}
-The work is organized into two Jupyter notebooks, each building on the previous one:
+The work is organized into three Jupyter notebooks:
 
 \begin{table}[H]
 \centering
 \renewcommand{\arraystretch}{1.3}
-\begin{tabular}{@{}l l p{7.3cm}@{}}
+\begin{tabular}{@{}l l p{7.0cm}@{}}
 \toprule
 \textbf{Notebook} & \textbf{Approach} & \textbf{Role} \\
 \midrule
-01 --- Data Explorer & Exploratory analysis & Load raw k-space and RSS reconstructions; visualize
-  all slices, all coils, and the acquisition-order metadata that drives every later stage. \\
-02 --- Motion Simulation & Physics & Cut each slice's real acquisition timeline into several
-  chronological motion states, assign each state its own rigid-body pose (rotation +
-  translation), and corrupt all 20 coils accordingly --- producing paired (clean, corrupted)
-  data with known ground truth, for one slice and then for every acquired slice. \\
+\code{eda.ipynb} & Exploratory analysis & Load raw k-space and RSS reconstructions; visualize
+  all slices, all coils, and the acquisition-order metadata. \\
+\code{section\_1.ipynb} & Image-space motion & Apply six realistic rigid-body poses directly to
+  the finished RSS reconstruction of one slice; save one corrupted image per pose. \\
+\code{section\_2.ipynb} & Per-coil k-space motion & Apply the exact same six poses one stage
+  earlier, to the same slice's raw k-space of all 20 receive coils individually, before
+  recombination; save an image grid and a k-space grid per pose. \\
 \bottomrule
 \end{tabular}
-\caption{The two-stage pipeline implemented in this project.}
+\caption{The three-notebook pipeline implemented in this project.}
 \label{tab:pipeline}
 \end{table}
 
 \newpage
 % ============================================================================
-\section{Data Exploration (Notebook 1)}
+\section{Data Exploration (\code{eda.ipynb})}
 % ============================================================================
 Before simulating or correcting anything, the raw data was inspected end to end: the complex
 20-coil k-space arrays, the pre-computed RSS reconstructions for all 16 axial slices, the
@@ -190,7 +191,7 @@ Reference scan ACS lines & 24 (lines 100--123, centre of k-space) \\
 Reference scan image lines & remainder of the 1{,}360 logged readouts \\
 \bottomrule
 \end{tabular}
-\caption{Summary of the raw dataset, confirmed in the Notebook 1 data explorer.}
+\caption{Summary of the raw dataset, confirmed in the data explorer notebook.}
 \label{tab:summary}
 \end{table}
 
@@ -202,288 +203,151 @@ used for coil calibration.
 
 \newpage
 % ============================================================================
-\section{Chronological Multi-State Motion Simulation (Notebook 2)}
-\label{sec:multistate}
+\section{Image-Space Rigid Motion on the RSS Reconstruction (\code{section\_1.ipynb})}
+\label{sec:imagespace}
 % ============================================================================
 
 \subsection{Method}
-Because the raw scan itself is motion-free, ground-truth (clean, corrupted) pairs must be
-manufactured. All quantities in this section refer to one slice's own 20-coil k-space and its own
-acquisition-log rows (slice 8, as in the original study) unless stated otherwise. The simulator
-proceeds in four stages:
+This notebook takes the HDF5 file's own pre-computed RSS reconstruction of slice 0 and asks a
+direct question: what does this picture look like if the patient's head had been in a slightly
+different position when it was taken? A single function rotates the $320\times320$ image about
+its centre by $\theta$ degrees (cubic-spline interpolation, zero-fill boundary) and then translates
+it by $(\Delta x,\Delta y)$ pixels. No k-space, no coils, and no acquisition timing are involved
+here --- this is the simplest possible model of motion corruption, applied directly to the already
+finished image.
 
-\begin{enumerate}[leftmargin=1.6em, itemsep=2pt]
-  \item \textbf{Chronological state assignment.} The slice's acquisition-log rows are sorted by
-        real collection order (\code{AcqIdx}) and cut into \code{N\_STATES} equal, time-contiguous
-        chunks (\code{N\_STATES}~$=6$ throughout this report) --- a free modelling choice, not
-        something the data dictates. Because every k-space line is recorded by all 20 coils
-        simultaneously, this grouping is a property of the line alone and is reused unchanged
-        across every coil.
-  \item \textbf{Motion trajectory.} Each state $s$ is assigned a rigid-body pose (rotation
-        $\theta_s$, translation $(\Delta x_s,\Delta y_s)$), generated as a random walk: state $0$
-        is defined as the untouched truth $(0,0,0)$, and every later state's pose is the previous
-        state's pose plus one small random step ($\sigma_\theta=1.0^\circ$,
-        $\sigma_{\Delta x,\Delta y}=1.5$\,px). This mimics a patient gradually drifting further
-        from their starting position over the course of the scan, and combines rotation and
-        translation \emph{from the first moved state onward}, rather than sweeping one motion
-        type at a time.
-  \item \textbf{Per-state, per-coil corruption.} For every state, each of the 20 coils' clean
-        images (from an inverse Fourier transform of that coil's k-space) is rotated and
-        translated by that state's pose --- rotating/shifting the real and imaginary parts
-        independently, the correct operation on complex MR image data --- forward-Fourier-transformed
-        back to k-space, and only the columns truly collected during that state's real time window
-        are copied into a composite corrupted k-space; the remaining columns are supplied by other
-        states (or left untouched, for state 0). Every state transforms the \emph{same} original
-        clean image, independently of the others --- states are parallel branches merged only by
-        column-swapping, not a sequential chain, so the final result does not depend on the order
-        in which states are processed.
-  \item \textbf{Reconstruction and scoring.} The composite corrupted k-space is inverse-Fourier-transformed
-        and the 20 coils combined via root-sum-of-squares (RSS) to obtain the corrupted magnitude
-        image, scored against the clean RSS reference with \textbf{SSIM}, \textbf{PSNR}, and
-        \textbf{MSE}.
-\end{enumerate}
-
-\noindent This is a full 6-degree-of-freedom (in-plane rotation + 2-D translation), multi-state
-view of rigid-body motion, in the spirit of \cite{zaitsev2015,godenschweger2016}, and follows the
-general rigid-motion k-space correction framework of \cite{batchelor2005} in reverse (to corrupt
-rather than correct): rather than treating segment membership as a proxy for time and sweeping one
-motion type at a time, every motion state combines rotation and translation from the outset, and
-the model represents as many real, chronologically-grounded poses as desired, rather than being
-fixed at two.
-
-\subsection{Results}
-Slice 8's 224 logged lines span \code{AcqIdx} 16 to 2237 --- i.e., spread across the entire logged
-scan, consistent with the segment-interleaving finding in Section~1.3. Table~\ref{tab:trajectory}
-lists the six-state trajectory used for every result in this section: state 0 is the clean truth,
-and states 1--5 drift by a cumulative, fixed-seed random walk.
+Six poses are hand-picked, grounded in the magnitude of real involuntary head motion during a few
+seconds of scanning: well under a degree of rotation and a couple of millimetres of translation for
+a calm, cooperative patient, rising to a few degrees and a few millimetres for a restless one
+(Table~\ref{tab:presets}). At this slice's $\approx\!0.69$\,mm/pixel resolution ($220$\,mm field of
+view over $320$\,px), even the ``Severe'' pose is under $5$\,mm of net shift.
 
 \begin{table}[H]
 \centering
 \renewcommand{\arraystretch}{1.2}
-\begin{tabular}{@{}c c c c c@{}}
+\begin{tabular}{@{}l c c c@{}}
 \toprule
-\textbf{State} & \textbf{Lines} & \textbf{Rotation (°)} & \textbf{Trans.\ X (px)} & \textbf{Trans.\ Y (px)} \\
+\textbf{Preset} & \textbf{Rotation (°)} & \textbf{Trans.\ X (px)} & \textbf{Trans.\ Y (px)} \\
 \midrule
-0 & 38 &  0.000 &  0.000 &  0.000 \\
-1 & 38 &  0.126 & -0.198 &  0.961 \\
-2 & 37 &  0.231 & -1.002 &  1.503 \\
-3 & 37 &  1.535 &  0.419 &  0.447 \\
-4 & 37 &  0.269 & -0.516 &  0.509 \\
-5 & 37 & -2.056 & -0.844 & -1.359 \\
+None        & 0.0 & 0.0 & 0.0 \\
+Micro-drift & 0.3 & 0.3 & 0.2 \\
+Mild        & 0.8 & 1.0 & 0.6 \\
+Moderate    & 1.5 & 2.0 & 1.5 \\
+Noticeable  & 3.0 & 3.5 & 2.5 \\
+Severe      & 5.0 & 5.0 & 4.0 \\
 \bottomrule
 \end{tabular}
-\caption{The six-state motion trajectory (rotation + translation, random-walk-generated) applied
-to slice 8 throughout Section~\ref{sec:multistate}, and reused unchanged in
-Section~\ref{sec:allslices}.}
-\label{tab:trajectory}
+\caption{The six rigid-body motion presets applied throughout this project, in both
+Section~\ref{sec:imagespace} and Section~\ref{sec:coilkspace}.}
+\label{tab:presets}
 \end{table}
 
-\begin{figure}[H]
-  \centering
-  \includegraphics[width=0.95\textwidth]{images/nstate_line_assignment.png}
-  \caption{\textbf{nstate\_line\_assignment.png} --- Slice 8's 224 k-space lines, colored by which
-  of the six chronological states they fall into. Each color forms a solid, time-contiguous block
-  along the real acquisition-time axis, unlike the scattered \code{Seg 0}/\code{Seg 1} pattern
-  described in Section~1.3.}
-  \label{fig:nstate-assignment}
-\end{figure}
+\subsection{Results}
+Each preset is applied to slice 0 and saved as its own image
+(\code{outputs/section\_1/rss\_motion\_\{preset\}.png}), alongside one combined comparison grid
+showing all six side by side (Figure~\ref{fig:rss-sweep}).
 
 \begin{figure}[H]
   \centering
-  \includegraphics[width=0.95\textwidth]{images/nstate_result_slice8_6states.png}
-  \caption{\textbf{nstate\_result\_slice8\_6states.png} --- Slice 8 corrupted by the six-state
-  trajectory of Table~\ref{tab:trajectory}, applied to all 20 coils: clean image, corrupted image,
-  the $|{\rm clean}-{\rm corrupt}|$ artifact map, and a metrics readout panel
-  (SSIM~$=0.7104$, PSNR~$=25.89$\,dB). The artifact map traces the brain's structural edges,
-  exactly where inter-state k-space inconsistency concentrates.}
-  \label{fig:nstate-result}
-\end{figure}
-
-\begin{figure}[H]
-  \centering
-  \includegraphics[width=0.95\textwidth]{images/nstate_kspace_corruption_map.png}
-  \caption{\textbf{nstate\_kspace\_corruption\_map.png} --- Coil 0's k-space before and after
-  corruption. Colored vertical lines in the corrupted panel mark columns swapped in from a moved
-  state (color = originating state); the right panel shows the resulting per-column magnitude
-  change. In total, 186 of 320 columns (58.1\%) were replaced, across the five states with a
-  non-zero pose.}
-  \label{fig:nstate-kspace}
-\end{figure}
-
-\noindent To probe how motion severity scales, the same six-state trajectory \emph{shape}
-(Table~\ref{tab:trajectory}) is scaled by a single multiplier ranging from $0$ (no motion) to $8$
-(the trajectory magnified eight-fold), rather than sweeping one scalar rotation angle as in the
-original single-parameter study. Table~\ref{tab:severity-sweep} and
-Figures~\ref{fig:severity-sweep}--\ref{fig:severity-metrics} report the result.
-
-\begin{table}[H]
-\centering
-\renewcommand{\arraystretch}{1.25}
-\begin{tabular}{@{}c c c c l@{}}
-\toprule
-\textbf{Severity factor} & \textbf{SSIM} & \textbf{PSNR (dB)} & \textbf{MSE} & \textbf{Severity} \\
-\midrule
-0.0 & 1.0000 & 100.00 & 0.000000 & None \\
-0.5 & 0.8168 & 30.33  & 0.000927 & Mild \\
-1.0 & 0.7104 & 25.89  & 0.002577 & Moderate \\
-2.0 & 0.5866 & 22.19  & 0.006044 & Moderate \\
-4.0 & 0.4878 & 19.75  & 0.010597 & Severe \\
-8.0 & 0.3893 & 17.52  & 0.017695 & Severe \\
-\bottomrule
-\end{tabular}
-\caption{Image quality vs.\ motion severity, slice 8: the six-state trajectory of
-Table~\ref{tab:trajectory} scaled by each factor shown. Factor $1.0$ is the base trajectory
-reported in Figure~\ref{fig:nstate-result}.}
-\label{tab:severity-sweep}
-\end{table}
-
-\begin{figure}[H]
-  \centering
-  \includegraphics[width=0.95\textwidth]{images/nstate_severity_sweep.png}
-  \caption{\textbf{nstate\_severity\_sweep.png} --- Severity sweep across the factors in
-  Table~\ref{tab:severity-sweep}. Top row: corrupted image at each factor. Bottom row: the
-  corresponding artifact difference map. Ghosting is invisible at factor $0$ and clearly
-  disruptive by factor $4$--$8$.}
-  \label{fig:severity-sweep}
-\end{figure}
-
-\begin{figure}[H]
-  \centering
-  \includegraphics[width=0.85\textwidth]{images/nstate_metrics_curve.png}
-  \caption{\textbf{nstate\_metrics\_curve.png} --- SSIM, PSNR, and MSE plotted against the
-  severity factor. All three metrics degrade monotonically; the steepest quality loss occurs
-  between factor $0$ and $1$ (the base trajectory), after which the curves flatten as the artifact
-  saturates.}
-  \label{fig:severity-metrics}
+  \includegraphics[width=0.95\textwidth]{images/rss_motion_sweep.png}
+  \caption{\textbf{rss\_motion\_sweep.png} --- Slice 0 under each of the six motion presets of
+  Table~\ref{tab:presets}. The rotation and shift are barely visible at ``Micro-drift''/``Mild''
+  and become clearly noticeable --- including a wedge of zero-filled background rotating into
+  view at the image corner --- by ``Noticeable''/``Severe'', consistent with these presets' intended
+  real-world magnitudes.}
+  \label{fig:rss-sweep}
 \end{figure}
 
 \newpage
 % ============================================================================
-\section{Extension: Motion Simulation Across All Ten Acquired Slices}
-\label{sec:allslices}
+\section{Per-Coil K-Space Round-Trip Under Motion (\code{section\_2.ipynb})}
+\label{sec:coilkspace}
 % ============================================================================
 
 \subsection{Method}
-Section~\ref{sec:multistate}'s pipeline only ever touched slice 8. The acquisition log, however,
-has entries for ten of the sixteen slices in the raw HDF5 file (slices 0--9); the remaining six
-slices (10--15) have complete k-space and a clean reference image, but no acquisition-order log,
-so no chronological state assignment --- and therefore no motion simulation --- can be performed
-for them.
-
-For each of the ten logged slices, its own 224 lines are re-sorted by their own \code{AcqIdx}
-values and re-grouped into six chronological states exactly as in
-Section~\ref{sec:multistate}. Critically, the six-pose trajectory of Table~\ref{tab:trajectory} is
-reused \emph{unchanged} across every slice: all ten slices are interleaved acquisitions of one
-physical patient moving through one shared real timeline, not ten independently-moving patients,
-so inventing a fresh random trajectory per slice would misrepresent the physics. Each slice is
-otherwise processed completely independently --- no slice's k-space, image, or corrupted result is
-combined with, or depends on, another slice's. The raw HDF5 file stores 16 separate un-merged
-slice images to begin with (Section~1.2); this extension simply runs the unchanged
-Section~\ref{sec:multistate} recipe once per available slice and collects the results side by side.
+This notebook repeats the exact same six poses of Section~\ref{sec:imagespace}
+(Table~\ref{tab:presets}), one stage earlier in the pipeline: on slice 0's raw, per-coil k-space
+(all 20 receive coils, $640\times320$ complex samples each), before any coil combination. For every
+coil, independently: inverse-Fourier-transform its raw k-space to a complex image, rotate and shift
+that image by the pose (rotating/shifting the real and imaginary parts independently, the correct
+operation on complex-valued MR data), then forward-Fourier-transform the moved image back to
+k-space. Every coil receives the identical pose --- there is no coil combination (no RSS) and no
+partial line-swapping here, just a clean per-coil, per-pose image~$\leftrightarrow$~k-space
+round-trip.
 
 \subsection{Results}
-
-\begin{table}[H]
-\centering
-\renewcommand{\arraystretch}{1.2}
-\begin{tabular}{@{}c c c c c@{}}
-\toprule
-\textbf{Slice} & \textbf{Lines} & \textbf{SSIM} & \textbf{PSNR (dB)} & \textbf{MSE} \\
-\midrule
-0 & 224 & 0.6702 & 24.48 & 0.003565 \\
-1 & 224 & 0.6626 & 24.27 & 0.003737 \\
-2 & 224 & 0.6620 & 24.37 & 0.003656 \\
-3 & 224 & 0.6777 & 25.07 & 0.003109 \\
-4 & 224 & 0.6801 & 25.25 & 0.002987 \\
-5 & 224 & 0.6948 & 25.68 & 0.002701 \\
-6 & 224 & 0.7027 & 25.85 & 0.002597 \\
-7 & 224 & 0.7032 & 25.85 & 0.002597 \\
-8 & 224 & 0.7104 & 25.89 & 0.002577 \\
-9 & 224 & 0.7120 & 25.76 & 0.002657 \\
-\midrule
-\textbf{Average} & --- & \textbf{0.6876} & \textbf{25.25} & --- \\
-\bottomrule
-\end{tabular}
-\caption{Image quality across all ten slices with logged acquisition data, all corrupted by the
-identical six-state trajectory of Table~\ref{tab:trajectory}.}
-\label{tab:allslices}
-\end{table}
+For each of the six poses, two grids are saved: all 20 coils' moved images
+(\code{allcoils\_pose\_\{preset\}.png}) and all 20 coils' re-encoded k-space log-magnitude
+(\code{allcoils\_pose\_\{preset\}\_kspace.png}) --- twelve files in total, in
+\code{outputs/section\_2/}. Figures~\ref{fig:coils-moderate}--\ref{fig:coils-severe-kspace} show two
+representative poses; the remaining four follow the identical layout.
 
 \begin{figure}[H]
   \centering
-  \includegraphics[width=0.72\textwidth]{images/allslices_gallery.png}
-  \caption{\textbf{allslices\_gallery.png} --- One row per slice (0--9): clean image, corrupted
-  image (SSIM/PSNR annotated), and the $|{\rm clean}-{\rm corrupt}|$ artifact map. Every row uses
-  the same six-state trajectory (Table~\ref{tab:trajectory}); only each slice's own anatomy and own
-  line-to-state assignment differ.}
-  \label{fig:allslices-gallery}
+  \includegraphics[width=0.95\textwidth]{images/allcoils_pose_moderate.png}
+  \caption{\textbf{allcoils\_pose\_moderate.png} --- All 20 coils' moved images under the
+  ``Moderate'' pose. Every panel is rotated and shifted by the identical amount; the coils look
+  different from one another only because each has its own spatial sensitivity pattern, not
+  because the applied motion differs.}
+  \label{fig:coils-moderate}
 \end{figure}
 
 \begin{figure}[H]
   \centering
-  \includegraphics[width=0.95\textwidth]{images/allslices_metrics.png}
-  \caption{\textbf{allslices\_metrics.png} --- SSIM, PSNR, and MSE plotted per slice
-  (Table~\ref{tab:allslices}). Quality is fairly consistent across the volume (SSIM range
-  $0.662$--$0.712$), which is expected since every slice shares the same underlying motion events,
-  only redistributed across each slice's own 224 lines.}
-  \label{fig:allslices-metrics}
+  \includegraphics[width=0.95\textwidth]{images/allcoils_pose_severe_kspace.png}
+  \caption{\textbf{allcoils\_pose\_severe\_kspace.png} --- All 20 coils' re-encoded k-space
+  log-magnitude under the ``Severe'' pose. Rotation and translation in image space correspond to a
+  phase modulation and a redistribution of energy in k-space --- visible here as a subtle rotation
+  of each coil's own k-space energy pattern relative to its clean (unmoved) version.}
+  \label{fig:coils-severe-kspace}
 \end{figure}
 
-\noindent Average image quality across all ten slices is SSIM~$=0.688$, PSNR~$=25.25$\,dB
-(Table~\ref{tab:allslices}), with a narrow spread despite each slice's own lines landing in the
-shared six states at slightly different relative proportions.
+\noindent Because Sections~\ref{sec:imagespace} and~\ref{sec:coilkspace} apply the identical six
+poses to the identical slice, they form a direct before/after pair at two different points in the
+pipeline: Section~\ref{sec:imagespace} shows what a pose does to the finished picture, and
+Section~\ref{sec:coilkspace} shows what the same pose does to the raw per-coil data feeding that
+picture, before reconstruction has a chance to mix anything together.
 
 \newpage
 % ============================================================================
 \section{Discussion and Conclusion}
 % ============================================================================
-This project's central result is that a small number of chronologically-grounded rigid-body poses
---- derived directly from the scanner's own acquisition-order log rather than an arbitrary segment
-label, and applied consistently across every receive coil --- is sufficient to reproduce
-clinically-recognisable ghosting/blurring artifacts with a controllable, physically-motivated
-severity. A first check of the acquisition log (Section~1.3) showed the sequence's \code{Seg
-0}/\code{Seg 1} label does not correspond to any contiguous span of real time, which would have
-made a segment-based corruption model an arbitrary one rather than one that could be interpreted as
-"the patient held a pose for this span of time." Re-deriving motion states from \code{AcqIdx}
-instead fixes that: each state is a genuine, contiguous, real-time interval, as many of which as
-desired (\code{N\_STATES}, here $6$) can be modelled, each carrying a combined rotation-and-translation
-pose from the outset, rather than requiring separate rotation-only, translation-only, and combined
-experiments as in the original approach.
+This project's central result is that a small set of realistic, hand-picked rigid-body poses
+--- applied consistently across every receive coil --- is enough to reproduce the visual signature
+of clinically-recognisable motion artifacts, and that showing the \emph{same} poses at two different
+stages of the pipeline (Section~\ref{sec:imagespace}'s finished image vs.\ Section~\ref{sec:coilkspace}'s
+raw per-coil k-space) makes clear that the corruption is not something reconstruction introduces ---
+it is already present, coil by coil, in the raw data itself. The initial exploration of the
+acquisition log (Section~1.3) showed the sequence's \code{Seg 0}/\code{Seg 1} label does not
+correspond to any contiguous span of real time; the two simulation notebooks deliberately avoid
+relying on that (or any other) per-line timing model, instead applying one pose to an entire slice
+(or an entire coil's k-space) at a time, so every result is easy to attribute directly to a known,
+controlled cause.
 
-The severity sweep (Table~\ref{tab:severity-sweep}) shows the same steep-then-saturating
-degradation pattern seen in the original single-parameter sweep: SSIM falls sharply between factor
-$0$ and $1$ and more gradually beyond that, confirming that even a fairly modest cumulative drift
-(state-to-state steps of only $\sim\!1^\circ$ / $\sim\!1.5$\,px) already produces a moderately
-damaging artifact (SSIM~$\approx 0.71$ at the base trajectory magnitude). Extending the identical
-trajectory across all ten slices with logged acquisition data (Section~\ref{sec:allslices}) shows
-the damage is fairly uniform across the volume (SSIM range $0.662$--$0.712$), which is expected
-since every slice shares the same physical motion events, only redistributed across each slice's
-own 224 lines.
-
-Two limitations are worth flagging directly. First, six of the sixteen slices in the raw file
-(10--15) have no acquisition-order log and were therefore excluded from every experiment in this
-report --- not because they are unaffected by motion, but because the data needed to know which of
-their lines belong to which time window does not exist in the files provided. Second, the motion
-trajectory itself is synthetic (a fixed-seed random walk) standing in for an unmeasured real
-patient trajectory; the method's realism rests on the acquisition \emph{timing} being real, not on
-the trajectory being real. Real-time navigator-based tracking, e.g.\ the cloverleaf-navigator
-approach of \cite{vanderkouwe2006}, would be one way to supply a genuine measured trajectory
-instead of a synthetic one in future work.
+Two limitations are worth flagging directly. First, no quantitative image-quality metric (SSIM,
+PSNR, MSE) is currently computed in either notebook --- the saved clean/corrupted image pairs make
+this straightforward to add on top of the existing pipeline if a numeric severity score is needed.
+Second, both notebooks currently process a single slice (slice 0) with one pose applied to the
+whole slice/coil at once, rather than the more complex scenario of motion occurring
+\emph{mid-acquisition} and mixing two positions within one image; extending either notebook to loop
+over more slices, or to reintroduce a chronological, acquisition-log-driven per-line composite
+(as explored in an earlier version of this project), would be natural next steps. A further
+extension worth flagging is that the poses used throughout are hand-picked rather than measured;
+real-time navigator-based tracking, e.g.\ the cloverleaf-navigator approach of
+\cite{vanderkouwe2006}, would be one way to drive the same simulation with a genuine measured
+trajectory instead.
 
 \subsection{Summary}
 \begin{itemize}[leftmargin=1.4em, itemsep=2pt]
-  \item Motion states are now derived from the scanner's own real chronological acquisition order
-        (\code{AcqIdx}), not from the \code{Seg} bookkeeping label, after confirming the two do not
-        correspond to the same thing.
-  \item Every motion state combines rotation and translation in a single random-walk pose, applied
-        consistently across all 20 receive coils, rather than sweeping one motion type at a time.
-  \item A severity sweep ($0\times$--$8\times$ the base trajectory) on slice 8 reproduces the same
-        steep-then-saturating SSIM/PSNR degradation pattern as the original study, with SSIM
-        falling to $0.71$ at the base trajectory magnitude.
-  \item The identical trajectory was applied, independently, to all ten slices for which
-        acquisition-order data exists, showing consistently graded (never merged) degradation
-        across the imaged volume (average SSIM $0.688$, PSNR $25.25$\,dB).
-  \item Both notebooks and every figure referenced in this report are available in the project
+  \item Section~\ref{sec:imagespace} applies six realistic rigid-body poses (None through Severe)
+        directly to the finished RSS reconstruction of one slice, saving one image per pose plus a
+        comparison grid.
+  \item Section~\ref{sec:coilkspace} applies the identical six poses one stage earlier, to the same
+        slice's raw per-coil k-space (all 20 coils individually, before recombination), saving an
+        image grid and a k-space grid per pose.
+  \item Because both notebooks share the same slice and the same six poses, their outputs form a
+        direct before/after comparison at two different points in the imaging pipeline.
+  \item All three notebooks and every figure referenced in this report are available in the project
         repository under \code{notebooks/} and \code{outputs/} respectively.
 \end{itemize}
 
@@ -502,11 +366,6 @@ Journal of Magnetic Resonance Imaging, 42(4), 887--901.
 Godenschweger, F., K\"agebein, U., Stucht, D., et al. (2016).
 \emph{Motion correction in MRI of the brain.}
 Physics in Medicine \& Biology, 61(5), R32--R56.
-
-\bibitem{batchelor2005}
-Batchelor, P. G., Atkinson, D., Irarrazaval, P., et al. (2005).
-\emph{Matrix description of general motion correction applied to multishot images.}
-Magnetic Resonance in Medicine, 54(5), 1273--1280.
 
 \bibitem{vanderkouwe2006}
 Van der Kouwe, A. J. W., Benner, T., \& Dale, A. M. (2006).
