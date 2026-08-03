@@ -62,12 +62,18 @@ non-diagnostic. This report documents a study built on a single real brain MRI a
 (Siemens Skyra 3T, AX-FLAIR, 20-channel head coil, 2-segment interleaved Turbo Spin Echo) provided
 by Ilias Giannakopoulos at NYU Langone. Starting from the raw k-space and its pre-computed
 reconstruction, we (1) explore the raw data end to end, then simulate rigid-body motion corruption
-at two different stages of the imaging pipeline using the same six realistic, hand-picked
-(rotation, translation) poses --- from no motion to severe --- throughout: (2) directly on the
-final, coil-combined reconstructed image, and (3) one step earlier, on the raw per-coil k-space of
-all 20 receive coils individually, before recombination. Both simulations act on the same slice and
-the same six poses, so their outputs are directly comparable side by side, showing what a given
-magnitude of head motion does to the finished picture and to the underlying raw data feeding it.
+at two different stages of the imaging pipeline using six severity levels --- from no motion to
+severe --- whose (rotation, translation) poses are not fixed numbers but fresh draws from
+literature-grounded Gaussian distributions, resampled every time a pose is needed: (2) directly on
+the final, coil-combined reconstructed image, and (3) one step earlier, on the raw per-coil k-space
+of all 20 receive coils individually, before recombination. A third analysis (4) then closes the
+loop quantitatively, validating that moving every coil and recombining produces an image that
+closely matches moving the already-combined picture directly, using SSIM, MSE, NRMSE, and
+pixel-wise error maps. All rotation/shift operations use wrap-around padding rather than zero-fill,
+so no simulation step introduces an artificial empty region as a side effect of the motion model
+itself. Together, these show what a given magnitude of realistic head motion does to the finished
+picture, to the underlying raw data feeding it, and confirm the two views of that corruption agree
+with each other.
 \end{abstract}
 
 \tableofcontents
@@ -142,7 +148,7 @@ Section~\ref{sec:coilkspace}, to each coil's entire k-space) at a time, so that 
 corruption is easy to attribute to a known, controlled cause rather than an inferred timing model.
 
 \subsection{Project Pipeline}
-The work is organized into three Jupyter notebooks:
+The work is organized into five Jupyter notebooks:
 
 \begin{table}[H]
 \centering
@@ -153,14 +159,24 @@ The work is organized into three Jupyter notebooks:
 \midrule
 \code{eda.ipynb} & Exploratory analysis & Load raw k-space and RSS reconstructions; visualize
   all slices, all coils, and the acquisition-order metadata. \\
-\code{section\_1.ipynb} & Image-space motion & Apply six realistic rigid-body poses directly to
-  the finished RSS reconstruction of one slice; save one corrupted image per pose. \\
-\code{section\_2.ipynb} & Per-coil k-space motion & Apply the exact same six poses one stage
-  earlier, to the same slice's raw k-space of all 20 receive coils individually, before
-  recombination; save an image grid and a k-space grid per pose. \\
+\code{section\_1.ipynb} & Image-space motion & Draw one realistic, literature-grounded Gaussian
+  pose per severity level and apply it directly to the finished RSS reconstruction of one slice;
+  save one corrupted image per severity, plus a resampling-proof figure. \\
+\code{section\_2.ipynb} & Per-coil k-space motion & Draw the same six severity levels' Gaussian
+  poses one stage earlier, sharing one realized pose per severity identically across the same
+  slice's raw k-space of all 20 receive coils, before recombination; save an image grid and a
+  k-space grid per severity. \\
+\code{section\_3.ipynb} & Validation & For each severity, push one shared Gaussian pose down two
+  parallel paths --- move every coil then RSS-combine, versus move the already-combined RSS image
+  directly --- and quantify their agreement with SSIM, MSE, NRMSE, and pixel-wise error maps. \\
+\code{section\_4.ipynb} & Multi-state k-space splice & Split one slice's 320 phase-encode lines,
+  interleaved, across 4 motion states; apply a different rigid pose per state to all 20 coils,
+  keep only each state's own lines, and splice all 4 states' k-space back into one final image ---
+  a template for motion occurring \emph{during} a single acquisition, rather than one pose held for
+  the whole scan. \\
 \bottomrule
 \end{tabular}
-\caption{The three-notebook pipeline implemented in this project.}
+\caption{The five-notebook pipeline implemented in this project.}
 \label{tab:pipeline}
 \end{table}
 
@@ -211,51 +227,88 @@ used for coil calibration.
 This notebook takes the HDF5 file's own pre-computed RSS reconstruction of slice 0 and asks a
 direct question: what does this picture look like if the patient's head had been in a slightly
 different position when it was taken? A single function rotates the $320\times320$ image about
-its centre by $\theta$ degrees (cubic-spline interpolation, zero-fill boundary) and then translates
-it by $(\Delta x,\Delta y)$ pixels. No k-space, no coils, and no acquisition timing are involved
-here --- this is the simplest possible model of motion corruption, applied directly to the already
-finished image.
+its centre by $\theta$ degrees and then translates it by $(\Delta x,\Delta y)$ pixels (cubic-spline
+interpolation, \textbf{wrap-around boundary}: whatever content rotates or shifts past one edge
+reappears on the opposite edge, so no empty region is ever left behind. Since the brain sits
+centred in the field of view, the wrapped-in content is always background, so this never touches
+the anatomy). No k-space, no coils, and no acquisition timing are involved here --- this is the
+simplest possible model of motion corruption, applied directly to the already finished image.
 
-Six poses are hand-picked, grounded in the magnitude of real involuntary head motion during a few
-seconds of scanning: well under a degree of rotation and a couple of millimetres of translation for
-a calm, cooperative patient, rising to a few degrees and a few millimetres for a restless one
-(Table~\ref{tab:presets}). At this slice's $\approx\!0.69$\,mm/pixel resolution ($220$\,mm field of
-view over $320$\,px), even the ``Severe'' pose is under $5$\,mm of net shift.
+Rather than a fixed, deterministic $(\theta,\Delta x,\Delta y)$ triple, each of six severity bands
+--- from \code{None} to \code{Severe} --- is defined as a pair of independent, zero-mean Gaussian
+distributions, one on rotation and one on $(x,y)$ translation. Every time a pose is needed,
+\code{sample\_motion()} draws a fresh realization from the relevant severity's Gaussian, so the
+same severity never produces the exact same pose twice --- matching how real, uncorrected patient
+motion behaves, and how k-space motion-artefact simulators in the literature generate corrupting
+poses as randomly-drawn, de-meaned rigid transforms rather than fixed values \cite{shaw2020}.
+
+\subsubsection*{Research Basis for the Severity Bands}
+The $\sigma$'s in Table~\ref{tab:presets} step through magnitudes reported directly in the motion
+literature: involuntary resting head motion of $\approx\!0.14$--$0.38$\,mm translation and
+$\approx\!0.22$--$0.30^{\circ}$ rotation, measured with an EEG-based tracking system even in
+cooperative subjects asked to stay still \cite{laustsen2022}; awake paediatric motion averaging
+$2.19\pm0.93$\,mm displacement and $0.33\pm0.20^{\circ}$ nodding rotation \cite{eichhorn2021}; and
+simulated severe/uncooperative motion using rotations as large as $15^{\circ}$ \cite{olsson2024} ---
+all situated within the broader motion-artifact physics reviewed by \cite{zaitsev2015}. Pixel
+spacing ($0.6875$\,mm/px $= 220$\,mm field of view $/$ $320$\,px) is read directly from this scan's
+own ISMRMRD header rather than assumed, so that $\sigma$'s specified in millimetres convert to
+pixels using this scan's actual geometry.
 
 \begin{table}[H]
 \centering
 \renewcommand{\arraystretch}{1.2}
 \begin{tabular}{@{}l c c c@{}}
 \toprule
-\textbf{Preset} & \textbf{Rotation (°)} & \textbf{Trans.\ X (px)} & \textbf{Trans.\ Y (px)} \\
+\textbf{Severity} & $\boldsymbol{\sigma_{\text{rot}}}$\textbf{ (°)} & $\boldsymbol{\sigma_{\text{trans}}}$\textbf{ (mm)} & $\boldsymbol{\sigma_{\text{trans}}}$\textbf{ (px)} \\
 \midrule
-None        & 0.0 & 0.0 & 0.0 \\
-Micro-drift & 0.3 & 0.3 & 0.2 \\
-Mild        & 0.8 & 1.0 & 0.6 \\
-Moderate    & 1.5 & 2.0 & 1.5 \\
-Noticeable  & 3.0 & 3.5 & 2.5 \\
-Severe      & 5.0 & 5.0 & 4.0 \\
+None        & 0.00 & 0.00 & 0.00 \\
+Micro-drift & 0.20 & 0.20 & 0.29 \\
+Mild        & 0.50 & 0.60 & 0.87 \\
+Moderate    & 1.00 & 1.20 & 1.75 \\
+Noticeable  & 1.80 & 2.20 & 3.20 \\
+Severe      & 4.50 & 5.00 & 7.27 \\
 \bottomrule
 \end{tabular}
-\caption{The six rigid-body motion presets applied throughout this project, in both
-Section~\ref{sec:imagespace} and Section~\ref{sec:coilkspace}.}
+\caption{The six motion-severity levels applied throughout this project, in
+Section~\ref{sec:imagespace}, Section~\ref{sec:coilkspace}, and Section~\ref{sec:validation}. Each
+entry is the standard deviation of a zero-mean Gaussian, not a fixed pose --- every draw from
+\code{sample\_motion()} resamples $\theta\sim\mathcal{N}(0,\sigma_{\text{rot}}^2)$ and
+$(\Delta x,\Delta y)\sim\mathcal{N}(0,\sigma_{\text{trans}}^2)$ independently.}
 \label{tab:presets}
 \end{table}
 
 \subsection{Results}
-Each preset is applied to slice 0 and saved as its own image
-(\code{outputs/section\_1/rss\_motion\_\{preset\}.png}), alongside one combined comparison grid
-showing all six side by side (Figure~\ref{fig:rss-sweep}).
+Each severity level is sampled once per run and applied to slice 0, saved as its own image
+(\code{outputs/section\_1/rss\_motion\_\{severity\}.png}), alongside one combined comparison grid
+showing all six side by side (Figure~\ref{fig:rss-sweep}). Because every pose is a fresh Gaussian
+draw, the exact numbers differ from run to run even though the severity bands do not; the run shown
+here (fixed RNG seed, for reproducibility of this report's figures) realized: None
+($0.00^{\circ}$, $(0.00,0.00)$\,px), Micro-drift ($-0.31^{\circ}$, $(0.13,0.21)$\,px), Mild
+($-0.38^{\circ}$, $(-0.25,0.50)$\,px), Moderate ($-0.10^{\circ}$, $(-1.55,-0.08)$\,px), Noticeable
+($0.02^{\circ}$, $(2.08,0.07)$\,px), and Severe ($-6.49^{\circ}$, $(-4.68,-7.22)$\,px).
+Figure~\ref{fig:rss-severe} shows the ``Severe'' realization on its own, at full resolution.
 
 \begin{figure}[H]
   \centering
   \includegraphics[width=0.95\textwidth]{images/rss_motion_sweep.png}
-  \caption{\textbf{rss\_motion\_sweep.png} --- Slice 0 under each of the six motion presets of
-  Table~\ref{tab:presets}. The rotation and shift are barely visible at ``Micro-drift''/``Mild''
-  and become clearly noticeable --- including a wedge of zero-filled background rotating into
-  view at the image corner --- by ``Noticeable''/``Severe'', consistent with these presets' intended
-  real-world magnitudes.}
+  \caption{\textbf{rss\_motion\_sweep.png} --- Slice 0 under one realized Gaussian draw from each of
+  the six severity levels of Table~\ref{tab:presets} (exact values above). The rotation and shift
+  are barely visible at ``Micro-drift''/``Mild'' and become clearly noticeable by
+  ``Noticeable''/``Severe'', consistent with these severities' intended real-world magnitudes.
+  Corners that would otherwise be left empty by the rotation are filled by wrap-around padding
+  rather than zero-fill, so no artificial black region appears even at ``Severe''.}
   \label{fig:rss-sweep}
+\end{figure}
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.6\textwidth]{images/rss_motion_severe.png}
+  \caption{\textbf{rss\_motion\_severe.png} --- Slice 0 under this run's realized ``Severe''
+  draw ($-6.49^{\circ}$ rotation, $(-4.68,-7.22)$-pixel translation), at full resolution. The
+  displacement is unambiguous: the brain's edges are visibly shifted from their true anatomical
+  position, and the corners --- which the rotation would otherwise leave empty --- are filled with
+  wrapped-around background content instead of a zero-filled wedge.}
+  \label{fig:rss-severe}
 \end{figure}
 
 \newpage
@@ -265,22 +318,27 @@ showing all six side by side (Figure~\ref{fig:rss-sweep}).
 % ============================================================================
 
 \subsection{Method}
-This notebook repeats the exact same six poses of Section~\ref{sec:imagespace}
+This notebook repeats the same six severity levels of Section~\ref{sec:imagespace}
 (Table~\ref{tab:presets}), one stage earlier in the pipeline: on slice 0's raw, per-coil k-space
-(all 20 receive coils, $640\times320$ complex samples each), before any coil combination. For every
-coil, independently: inverse-Fourier-transform its raw k-space to a complex image, rotate and shift
-that image by the pose (rotating/shifting the real and imaginary parts independently, the correct
-operation on complex-valued MR data), then forward-Fourier-transform the moved image back to
-k-space. Every coil receives the identical pose --- there is no coil combination (no RSS) and no
-partial line-swapping here, just a clean per-coil, per-pose image~$\leftrightarrow$~k-space
-round-trip.
+(all 20 receive coils, $640\times320$ complex samples each), before any coil combination. For each
+severity, \emph{one} Gaussian pose is drawn --- real rigid head motion is one physical event
+observed identically by every receive channel, not something each coil experiences independently
+--- and shared across all 20 coils. For every coil, independently: inverse-Fourier-transform its
+raw k-space to a complex image, rotate and shift that image by the shared realized pose (rotating/
+shifting the real and imaginary parts independently, the correct operation on complex-valued MR
+data, again with wrap-around rather than zero-fill boundary handling), then forward-Fourier-transform
+the moved image back to k-space. Every coil receives the identical pose --- there is no coil
+combination (no RSS) and no partial line-swapping here, just a clean per-coil, per-severity
+image~$\leftrightarrow$~k-space round-trip.
 
 \subsection{Results}
-For each of the six poses, two grids are saved: all 20 coils' moved images
-(\code{allcoils\_pose\_\{preset\}.png}) and all 20 coils' re-encoded k-space log-magnitude
-(\code{allcoils\_pose\_\{preset\}\_kspace.png}) --- twelve files in total, in
-\code{outputs/section\_2/}. Figures~\ref{fig:coils-moderate}--\ref{fig:coils-severe-kspace} show two
-representative poses; the remaining four follow the identical layout.
+For each of the six severity levels, two grids are saved: all 20 coils' moved images
+(\code{allcoils\_pose\_\{severity\}.png}) and all 20 coils' re-encoded k-space log-magnitude
+(\code{allcoils\_pose\_\{severity\}\_kspace.png}) --- twelve files in total, in
+\code{outputs/section\_2/}. Because this notebook shares the same RNG seed and draw order as
+Section~\ref{sec:imagespace}, the realized poses are identical to those listed in
+Section~\ref{sec:imagespace}'s Results. Figures~\ref{fig:coils-moderate}--\ref{fig:coils-severe-kspace}
+show three representative severities; the remaining panels follow the identical layout.
 
 \begin{figure}[H]
   \centering
@@ -294,6 +352,17 @@ representative poses; the remaining four follow the identical layout.
 
 \begin{figure}[H]
   \centering
+  \includegraphics[width=0.95\textwidth]{images/allcoils_pose_moderate_kspace.png}
+  \caption{\textbf{allcoils\_pose\_moderate\_kspace.png} --- All 20 coils' re-encoded k-space
+  log-magnitude under the ``Moderate'' pose, corresponding directly to
+  Figure~\ref{fig:coils-moderate}. Compared to the ``Severe'' pose's k-space
+  (Figure~\ref{fig:coils-severe-kspace}), the redistribution of energy here is subtler, consistent
+  with ``Moderate'' being a smaller rotation/translation.}
+  \label{fig:coils-moderate-kspace}
+\end{figure}
+
+\begin{figure}[H]
+  \centering
   \includegraphics[width=0.95\textwidth]{images/allcoils_pose_severe_kspace.png}
   \caption{\textbf{allcoils\_pose\_severe\_kspace.png} --- All 20 coils' re-encoded k-space
   log-magnitude under the ``Severe'' pose. Rotation and translation in image space correspond to a
@@ -303,51 +372,294 @@ representative poses; the remaining four follow the identical layout.
 \end{figure}
 
 \noindent Because Sections~\ref{sec:imagespace} and~\ref{sec:coilkspace} apply the identical six
-poses to the identical slice, they form a direct before/after pair at two different points in the
-pipeline: Section~\ref{sec:imagespace} shows what a pose does to the finished picture, and
-Section~\ref{sec:coilkspace} shows what the same pose does to the raw per-coil data feeding that
-picture, before reconstruction has a chance to mix anything together.
+severity levels' realized poses to the identical slice, they form a direct before/after pair at two
+different points in the pipeline: Section~\ref{sec:imagespace} shows what a pose does to the
+finished picture, and Section~\ref{sec:coilkspace} shows what the same pose does to the raw
+per-coil data feeding that picture, before reconstruction has a chance to mix anything together.
+Section~\ref{sec:validation} asks, and answers, whether those two views are actually consistent
+with each other.
+
+\newpage
+% ============================================================================
+\section{Coil-wise Motion vs.\ Direct RSS Motion --- Validating Commutativity (\code{section\_3.ipynb})}
+\label{sec:validation}
+% ============================================================================
+
+\subsection{Method}
+Sections~\ref{sec:imagespace} and~\ref{sec:coilkspace} corrupt the same physical head pose two
+different ways: directly on the finished RSS picture, and on each of the 20 raw coil images before
+recombination. This notebook asks whether those two routes are actually equivalent. For every
+severity level of Table~\ref{tab:presets}, one Gaussian pose is drawn and pushed down two parallel
+paths built from the same clean per-coil k-space: \textbf{Path A (``coil-then-RSS'')} moves every
+one of the 20 full-field-of-view coil images by that pose (wrap-around boundary, as in
+Section~\ref{sec:coilkspace}), crops each to the $320\times320$ reconstruction matrix, and
+RSS-combines them; \textbf{Path B (``RSS-then-move'')} moves the already-combined, already-cropped
+ground-truth RSS image directly by the same pose (as in Section~\ref{sec:imagespace}). Before
+trusting either path, the notebook first recomputes the ground-truth RSS image manually from the
+raw per-coil k-space and validates it against the file's own \code{reconstruction\_rss}, finding a
+relative error of $1.06\times10^{-7}$ (after matching a global scale factor fastMRI applies
+internally) --- confirming the manual pipeline is correct before it is used as ground truth.
+Agreement between Path A and Path B is then quantified with the structural similarity index (SSIM),
+mean squared error (MSE), normalized root-mean-square error (NRMSE), and a pixel-wise absolute
+error map, all computed on both images normalized by the same shared intensity scale.
+
+\subsection{Results}
+With zero motion (\code{None}), the two paths are mathematically identical: SSIM $=1.000$ and the
+pixel-wise error sits at the floating-point noise floor ($\sim\!10^{-15}$), confirming the two
+pipelines agree exactly when there is nothing for them to disagree about. Across the five nonzero
+severity levels, agreement remains close: SSIM never drops below $0.975$ and NRMSE stays of order
+$10^{-2}$--$10^{-3}$, even at \code{Severe}. Figure~\ref{fig:patha-pathb-severe} shows the
+\code{Severe} comparison directly: Path A and Path B are visually indistinguishable, and the
+pixel-wise error map is dominated by faint texture at the brain's edges and ventricles rather than
+any gross mismatch --- this is the residual left over once wrap-around padding removes the larger
+disagreement that zero-fill padding at the crop boundary would otherwise introduce. What remains
+comes from two effects: the two paths wrap around at slightly different field-of-view sizes (Path A
+wraps at the full oversampled encoded matrix before cropping; Path B wraps at the already-cropped
+matrix), and RSS combination is a nonlinear operation ($\sqrt{\sum|\cdot|^2}$) that cubic-spline
+interpolation does not exactly commute with. In short: simulating motion by moving every coil and
+RSS-combining, and simulating it by moving the already-combined picture directly (the much cheaper
+shortcut used throughout Section~\ref{sec:imagespace}), produce closely matching results across the
+full realistic severity range.
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.95\textwidth]{images/pathA_vs_pathB_severe.png}
+  \caption{\textbf{pathA\_vs\_pathB\_severe.png} --- Ground truth (no motion, far left), Path A
+  (coil-then-RSS), and Path B (RSS-then-move) for the \code{Severe} severity level's realized pose
+  ($-6.49^{\circ}$ rotation, $(-4.68,-7.22)$-pixel translation), with the pixel-wise absolute error
+  map (right) shown against that same ground truth for reference. The two routes agree almost
+  everywhere (SSIM $=0.97881$, MSE $=1.57\times10^{-4}$, NRMSE $=2.80\times10^{-2}$); the largest
+  residuals sit at the brain's edges and ventricles, but a faint, regularly-spaced vertical fringe
+  is also visible across the whole background at this severity (see discussion below) --- it is
+  present at every severity but only becomes visible to the eye once the error scale is large
+  enough, which only happens at \code{Severe}.}
+  \label{fig:patha-pathb-severe}
+\end{figure}
+
+\noindent\textbf{Why a fine vertical fringe appears in the error map.} Path B's cubic-spline
+(order-3) \code{rotate}/\code{shift} of a single real-valued image leaves a faint, near-periodic
+ringing in its output --- a well-known side effect of high-order spline interpolation combined with
+wrap-around boundary handling, distinct from the larger brain-edge/ventricle residual discussed
+above. Isolating each panel's own background shows this ringing is concentrated almost entirely in
+Path B: a discrete Fourier transform of the background strip has $4$--$7\times$ larger amplitude at
+the ringing frequency in Path B than in Path A. Combining 20 coils by RSS in Path A evidently
+attenuates this ringing (each coil's copy has a slightly different amplitude/phase from its own
+sensitivity weighting, so they do not reinforce each other), whereas Path B carries a single
+undiluted copy. Because the ringing's amplitude scales with the size of the applied rotation/shift,
+it stays buried under the everyday reconstruction noise floor at every severity except
+\code{Severe}, whose $-6.49^{\circ}$/$7$-pixel pose is by far the largest realized in this run. It
+is a genuine (if minor) artifact of simulating motion by moving the already-combined picture
+directly rather than a bug in either path, and it is exactly the kind of discrepancy this notebook
+exists to surface.
+
+\newpage
+% ============================================================================
+\section{4-State Interleaved Motion During Acquisition (\code{section\_4.ipynb})}
+\label{sec:fourstate}
+% ============================================================================
+
+\subsection{Method}
+Sections~\ref{sec:imagespace}--\ref{sec:validation} all hold one pose for the entire
+acquisition. Real motion during a scan can instead involve the head settling into a handful of
+\emph{different} poses over the course of the readout, with different k-space lines collected
+under each one. This notebook builds that scenario directly, as a reusable template rather than a
+one-off result.
+
+\textbf{Line assignment.} Slice 0's 320 phase-encode lines are split, round-robin, into 4
+interleaved groups of 80: state $T_1$ owns lines $1, 5, 9, \dots, 317$; $T_2$ owns $2, 6, 10,
+\dots, 318$; $T_3$ owns $3, 7, 11, \dots, 319$; $T_4$ owns $4, 8, 12, \dots, 320$ (1-indexed).
+This mimics a 4-shot interleaved acquisition in which each shot collects every 4th line while the
+head holds one pose --- the four line sets are disjoint and together cover every line exactly
+once, verified directly in the notebook before anything else runs.
+
+\textbf{Motion trajectory.} One rigid pose per state is drawn as a random walk: $T_1$ is fixed at
+the baseline $(0^{\circ}, 0, 0)$\,px, and each later state's pose is the previous state's pose
+plus one Gaussian step ($\sigma_{\text{rot}} = 1.5^{\circ}$, $\sigma_{\text{trans}} = 2.5$\,px per
+step), so the head drifts progressively further rather than jumping between independent poses.
+
+\textbf{Three views of the same 4 poses, per state.} \emph{Row 1} applies each pose directly to
+the finished ground-truth image (no coils, no k-space at all) --- the Section~\ref{sec:imagespace}
+recipe. \emph{Row 2} applies each pose to all 20 coil images and RSS-combines, using the pose's
+entire moved image with no line restriction --- the Section~\ref{sec:coilkspace}/\ref{sec:validation}
+recipe. \emph{Row 3} is the acquisition-realistic version: each pose is applied to all 20 coils,
+re-encoded, and then \emph{only that state's own 80 k-space lines are kept} (everything else
+zeroed) before RSS-combining --- so each column shows what that state contributes on its own,
+necessarily a heavily aliased picture since 3 of every 4 lines are missing. The \textbf{final
+combined image} sums all 4 states' k-spaces together: because each state's k-space is zero outside
+its own (disjoint) 80 lines by construction, summing all 4 is exactly equivalent to splicing each
+state's lines into one shared k-space matrix, with no overlap left to resolve. This is
+deliberately \emph{not} done by RSS-combining the four already-reconstructed column images
+instead: RSS is nonlinear, and each of those four images is itself an aliased reconstruction from
+only 80 of 320 lines, so RSS-ing them would not reconstruct the same picture a full 320-line
+acquisition would. Summing in k-space before the one shared IFFT is the only combination that is
+mathematically correct here.
+
+\subsection{Results}
+Figure~\ref{fig:fourstate-lines} confirms the line-assignment matrix: all 320 columns are covered
+exactly once, spread evenly across low and high spatial frequencies rather than partitioned into
+contiguous blocks. Figure~\ref{fig:fourstate-trajectory} shows the realized 4-state trajectory used
+throughout this run: rotation drifts from $0^{\circ}$ to $-4.14^{\circ}$ and translation from
+$(0,0)$ to $(-3.87, 6.49)$\,px by $T_4$ (Table~\ref{tab:fourstate-poses}).
+
+\begin{table}[H]
+\centering
+\renewcommand{\arraystretch}{1.25}
+\begin{tabular}{@{}l r r r@{}}
+\toprule
+\textbf{State} & \textbf{Rotation (deg)} & \textbf{Trans.\ x (px)} & \textbf{Trans.\ y (px)} \\
+\midrule
+$T_1$ (baseline) & $0.000$  & $0.000$  & $0.000$ \\
+$T_2$            & $-0.651$ & $-4.268$ & $3.223$ \\
+$T_3$            & $-3.010$ & $-3.146$ & $5.052$ \\
+$T_4$            & $-4.136$ & $-3.870$ & $6.488$ \\
+\bottomrule
+\end{tabular}
+\caption{The 4-state random-walk trajectory realized in this run (seed 20260727).}
+\label{tab:fourstate-poses}
+\end{table}
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.85\textwidth]{images/fourstate_line_assignment.png}
+  \caption{\textbf{fourstate\_line\_assignment.png} --- Which of the 4 motion states owns each of
+  the 320 k-space lines. The interleaved, stride-4 pattern spreads every state across the full
+  range of spatial frequencies, rather than giving any one state only the coarse or only the fine
+  detail.}
+  \label{fig:fourstate-lines}
+\end{figure}
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.85\textwidth]{images/fourstate_trajectory.png}
+  \caption{\textbf{fourstate\_trajectory.png} --- The realized 4-state random-walk trajectory:
+  rotation (left) and $x$/$y$ translation (right) at each state, starting from the fixed
+  $T_1$ baseline.}
+  \label{fig:fourstate-trajectory}
+\end{figure}
+
+Figure~\ref{fig:fourstate-table} shows the full 3-row table. Rows 1 and 2 are visually close to
+each other at every state, consistent with Section~\ref{sec:validation}'s finding that
+direct-to-image and per-coil-then-RSS motion agree closely. Row 3's individual $T_n$-only columns
+show the classic repeated-ghost aliasing pattern of 4$\times$ undersampling --- four overlapping
+copies of the head --- which is exactly the expected signature of keeping only 1 in 4 k-space
+lines, and a useful visual sanity check that the line-zeroing step is doing what it should. The
+\textbf{final combined image}, in contrast, is not aliased: the 4 disjoint 80-line sets sum back to
+all 320 lines, so its resolution is fully restored, but it carries visible motion blur/ghosting
+inherited from the states' differing poses.
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.98\textwidth]{images/fourstate_table.png}
+  \caption{\textbf{fourstate\_table.png} --- The full 3-row table. Row 1: each pose applied
+  directly to the ground-truth image. Row 2: each pose applied to all 20 coils, RSS-combined
+  (full image, no line restriction). Row 3: the final k-space-spliced composite (left) alongside
+  each state's own line-restricted, individually-aliased contribution.}
+  \label{fig:fourstate-table}
+\end{figure}
+
+Figure~\ref{fig:fourstate-final} quantifies the final composite directly against the ground truth:
+SSIM $= 0.4143$, NRMSE $= 0.2946$ --- substantially worse than any single-pose severity level in
+Section~\ref{sec:imagespace} (worst case SSIM there was still $\geq 0.9$ at ``Severe''), because
+this composite mixes 4 \emph{different} poses within one image rather than displacing the whole
+picture rigidly by one pose. The error map is dominated by a bright double-edged rim at the skull
+boundary (the classic signature of edge \emph{ghosting}, where a sharp boundary is duplicated at
+several slightly different positions instead of being cleanly displaced) rather than the
+diffuse/faint texture seen in Section~\ref{sec:validation}'s single-pose comparisons.
+Figure~\ref{fig:fourstate-kspace} shows the same result directly in k-space for one representative
+coil: the clean and spliced k-spaces are visually near-identical at low spatial frequencies (where
+the two must agree closely because a rigid rotation/translation only reshuffles phase, not gross
+energy) with the largest differences spread across the higher-frequency lines, where each state's
+independent re-encoding diverges most.
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.95\textwidth]{images/fourstate_final_vs_groundtruth.png}
+  \caption{\textbf{fourstate\_final\_vs\_groundtruth.png} --- Ground truth (left), the final
+  4-state k-space-spliced composite (centre), and their pixel-wise absolute error (right,
+  SSIM $=0.4143$, NRMSE $=0.2946$). The error is concentrated at the skull boundary as a
+  double-edged ghost, not spread diffusely --- the signature of combining several slightly
+  different poses within one image rather than one uniform displacement.}
+  \label{fig:fourstate-final}
+\end{figure}
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.95\textwidth]{images/fourstate_kspace_splice.png}
+  \caption{\textbf{fourstate\_kspace\_splice.png} --- Clean k-space (left) vs.\ the final spliced
+  k-space (centre) for one representative coil, and their log-magnitude difference (right). The
+  two are near-identical at the low-frequency centre and diverge more at higher frequencies,
+  where each state's independently re-encoded lines depart furthest from the unmoved original.}
+  \label{fig:fourstate-kspace}
+\end{figure}
 
 \newpage
 % ============================================================================
 \section{Discussion and Conclusion}
 % ============================================================================
-This project's central result is that a small set of realistic, hand-picked rigid-body poses
---- applied consistently across every receive coil --- is enough to reproduce the visual signature
-of clinically-recognisable motion artifacts, and that showing the \emph{same} poses at two different
-stages of the pipeline (Section~\ref{sec:imagespace}'s finished image vs.\ Section~\ref{sec:coilkspace}'s
-raw per-coil k-space) makes clear that the corruption is not something reconstruction introduces ---
-it is already present, coil by coil, in the raw data itself. The initial exploration of the
-acquisition log (Section~1.3) showed the sequence's \code{Seg 0}/\code{Seg 1} label does not
-correspond to any contiguous span of real time; the two simulation notebooks deliberately avoid
-relying on that (or any other) per-line timing model, instead applying one pose to an entire slice
-(or an entire coil's k-space) at a time, so every result is easy to attribute directly to a known,
-controlled cause.
+This project's central result is that literature-grounded, Gaussian-resampled rigid-body poses ---
+applied consistently across every receive coil --- are enough to reproduce the visual signature of
+clinically-recognisable motion artifacts, and that showing the \emph{same} realized poses at two
+different stages of the pipeline (Section~\ref{sec:imagespace}'s finished image vs.\
+Section~\ref{sec:coilkspace}'s raw per-coil k-space) makes clear that the corruption is not
+something reconstruction introduces --- it is already present, coil by coil, in the raw data
+itself. Section~\ref{sec:validation} closes the loop on that comparison quantitatively: applying
+motion to each coil and then RSS-combining produces an image that closely matches (SSIM
+$\geq 0.975$ across every severity level) applying the same motion directly to the already-combined
+picture, validating Section~\ref{sec:imagespace}'s much cheaper shortcut against the more
+physically faithful per-coil route of Section~\ref{sec:coilkspace}. Section~\ref{sec:fourstate}
+then relaxes the single-pose assumption behind all three: splicing 4 different poses' k-space
+lines together into one image produces damage (SSIM $=0.4143$) far beyond any single-pose severity
+level in Section~\ref{sec:imagespace}, and a qualitatively different signature --- double-edged
+ghosting at sharp boundaries, rather than the diffuse blur/texture change of a single rigid
+displacement --- confirming that \emph{how many} poses contribute to one image matters at least as
+much as how large any one of them is. The initial exploration of the acquisition log
+(Section~1.3) showed the sequence's \code{Seg 0}/\code{Seg 1} label does not correspond to any
+contiguous span of real time; Sections~\ref{sec:imagespace}--\ref{sec:validation} deliberately
+avoid relying on that (or any other) per-line timing model, instead applying one realized pose to
+an entire slice (or an entire coil's k-space) at a time, so every result is easy to attribute
+directly to a known, controlled cause; Section~\ref{sec:fourstate} only reintroduces a per-line
+split once that single-pose baseline is established, and does so with an explicit, manually
+specified interleaved pattern rather than the acquisition log.
 
-Two limitations are worth flagging directly. First, no quantitative image-quality metric (SSIM,
-PSNR, MSE) is currently computed in either notebook --- the saved clean/corrupted image pairs make
-this straightforward to add on top of the existing pipeline if a numeric severity score is needed.
-Second, both notebooks currently process a single slice (slice 0) with one pose applied to the
-whole slice/coil at once, rather than the more complex scenario of motion occurring
-\emph{mid-acquisition} and mixing two positions within one image; extending either notebook to loop
-over more slices, or to reintroduce a chronological, acquisition-log-driven per-line composite
-(as explored in an earlier version of this project), would be natural next steps. A further
-extension worth flagging is that the poses used throughout are hand-picked rather than measured;
-real-time navigator-based tracking, e.g.\ the cloverleaf-navigator approach of
-\cite{vanderkouwe2006}, would be one way to drive the same simulation with a genuine measured
+Three limitations are worth flagging directly. First, Section~\ref{sec:validation}'s SSIM/MSE/NRMSE
+metrics quantify agreement \emph{between} the two simulation routes, not image quality relative to
+the clean, motion-free picture; Section~\ref{sec:fourstate} does this directly for its own final
+composite, and extending the same comparison to Sections~\ref{sec:imagespace}
+and~\ref{sec:coilkspace} would give a numeric motion-severity score there too, as a straightforward
+addition on top of the existing pipeline. Second, Section~\ref{sec:fourstate}'s 4-state split is a
+manually specified interleaved pattern (every 4th line), not driven by this slice's actual
+acquisition timing; reintroducing a chronological, acquisition-log-driven line assignment (as
+explored in an earlier version of this project, and as \code{eda.ipynb}'s \code{AcqIdx} column
+would support directly) would tie the same splicing machinery to a real per-line timing model
+instead of an illustrative one. Third, the severity bands (Sections~\ref{sec:imagespace}--
+\ref{sec:coilkspace}) and the random-walk trajectory (Section~\ref{sec:fourstate}) are grounded in
+published measurements of real patient motion but are not themselves measured on this specific
+patient; real-time navigator-based tracking, e.g.\ the cloverleaf-navigator approach of
+\cite{vanderkouwe2006}, would be one way to drive the same simulations with a genuine measured
 trajectory instead.
 
 \subsection{Summary}
 \begin{itemize}[leftmargin=1.4em, itemsep=2pt]
-  \item Section~\ref{sec:imagespace} applies six realistic rigid-body poses (None through Severe)
-        directly to the finished RSS reconstruction of one slice, saving one image per pose plus a
-        comparison grid.
-  \item Section~\ref{sec:coilkspace} applies the identical six poses one stage earlier, to the same
-        slice's raw per-coil k-space (all 20 coils individually, before recombination), saving an
-        image grid and a k-space grid per pose.
-  \item Because both notebooks share the same slice and the same six poses, their outputs form a
-        direct before/after comparison at two different points in the imaging pipeline.
-  \item All three notebooks and every figure referenced in this report are available in the project
+  \item Section~\ref{sec:imagespace} applies six literature-grounded, Gaussian-resampled severity
+        levels (None through Severe) directly to the finished RSS reconstruction of one slice,
+        saving one image per severity plus a comparison grid.
+  \item Section~\ref{sec:coilkspace} applies one shared Gaussian draw per severity level one stage
+        earlier, to the same slice's raw per-coil k-space (all 20 coils individually, before
+        recombination), saving an image grid and a k-space grid per severity.
+  \item Section~\ref{sec:validation} validates that moving every coil and RSS-combining
+        (Section~\ref{sec:coilkspace}'s route) closely matches moving the already-combined RSS
+        image directly (Section~\ref{sec:imagespace}'s route), with SSIM $\geq 0.975$ across every
+        severity level.
+  \item Section~\ref{sec:fourstate} splices 4 differently-posed motion states' interleaved k-space
+        lines into one final image, as a reusable template for motion occurring \emph{during} a
+        single acquisition; the result is measurably more damaging (SSIM $=0.4143$) than any
+        single-pose severity level, with a distinct edge-ghosting error signature.
+  \item All rotation/shift operations throughout use wrap-around padding, so no simulation step
+        introduces an artificial zero-filled region as a side effect of the motion model itself.
+  \item Because Sections~\ref{sec:imagespace}--\ref{sec:validation} share the same slice and the
+        same six severity levels, their outputs form a direct, quantitatively validated comparison
+        at three different points in the imaging pipeline.
+  \item All five notebooks and every figure referenced in this report are available in the project
         repository under \code{notebooks/} and \code{outputs/} respectively.
 \end{itemize}
 
@@ -366,6 +678,29 @@ Journal of Magnetic Resonance Imaging, 42(4), 887--901.
 Godenschweger, F., K\"agebein, U., Stucht, D., et al. (2016).
 \emph{Motion correction in MRI of the brain.}
 Physics in Medicine \& Biology, 61(5), R32--R56.
+
+\bibitem{laustsen2022}
+Laustsen, M., Andersen, M., Xue, R., Madsen, K. H., \& Hanson, L. G. (2022).
+\emph{Tracking of rigid head motion during MRI using an EEG system.}
+Magnetic Resonance in Medicine, 88(2), 986--1001.
+
+\bibitem{eichhorn2021}
+Eichhorn, H., Vascan, A.-V., N{\o}rgaard, M., et al. (2021).
+\emph{Characterisation of Children's Head Motion for Magnetic Resonance Imaging With and Without
+General Anaesthesia.}
+Frontiers in Radiology, 1, 789632.
+
+\bibitem{olsson2024}
+Olsson, H., Millward, J. M., Starke, L., et al. (2024).
+\emph{Simulating rigid head motion artifacts on brain magnitude MRI data---Outcome on image quality
+and segmentation of the cerebral cortex.}
+PLOS ONE, 19(4), e0301132.
+
+\bibitem{shaw2020}
+Shaw, R., Sudre, C. H., Varsavsky, T., Ourselin, S., \& Cardoso, M. J. (2020).
+\emph{A k-space model of movement artefacts: Application to segmentation augmentation and artefact
+removal.}
+IEEE Transactions on Medical Imaging, 39(9), 2881--2892.
 
 \bibitem{vanderkouwe2006}
 Van der Kouwe, A. J. W., Benner, T., \& Dale, A. M. (2006).
