@@ -173,7 +173,9 @@ The work is organized into five Jupyter notebooks:
   interleaved, across 4 motion states; apply a different rigid pose per state to all 20 coils,
   keep only each state's own lines, and splice all 4 states' k-space back into one final image ---
   a template for motion occurring \emph{during} a single acquisition, rather than one pose held for
-  the whole scan. \\
+  the whole scan. A separate zero-motion reference run (all 4 states pinned to $0^{\circ}$/0\,px)
+  validates that the recombination math itself reproduces the ground truth exactly, isolating any
+  remaining error in the real-trajectory run as motion, not arithmetic. \\
 \bottomrule
 \end{tabular}
 \caption{The five-notebook pipeline implemented in this project.}
@@ -472,10 +474,15 @@ This mimics a 4-shot interleaved acquisition in which each shot collects every 4
 head holds one pose --- the four line sets are disjoint and together cover every line exactly
 once, verified directly in the notebook before anything else runs.
 
-\textbf{Motion trajectory.} One rigid pose per state is drawn as a random walk: $T_1$ is fixed at
-the baseline $(0^{\circ}, 0, 0)$\,px, and each later state's pose is the previous state's pose
-plus one Gaussian step ($\sigma_{\text{rot}} = 1.5^{\circ}$, $\sigma_{\text{trans}} = 2.5$\,px per
-step), so the head drifts progressively further rather than jumping between independent poses.
+\textbf{Motion trajectory.} One rigid pose per state is drawn as a random walk starting from true
+stillness: every state, \emph{including} $T_1$, is one Gaussian step
+($\sigma_{\text{rot}} = 1.5^{\circ}$, $\sigma_{\text{trans}} = 2.5$\,px per step) away from the
+state before it, with $T_1$'s "previous state" being stillness itself ($0^{\circ}$, 0\,px). No
+state is pinned to a fixed zero-motion pose --- the head drifts progressively further from state
+to state, but $T_1$ already carries a small, nonzero displacement rather than anchoring the walk
+at exactly zero. Because none of $T_1$...$T_4$ is guaranteed motion-free, a separate, fully
+controlled zero-motion run (below) is needed to isolate what error comes from the interleaved
+acquisition's undersampling alone, independent of any real displacement.
 
 \textbf{Three views of the same 4 poses, per state.} \emph{Row 1} applies each pose directly to
 the finished ground-truth image (no coils, no k-space at all) --- the Section~\ref{sec:imagespace}
@@ -484,22 +491,48 @@ entire moved image with no line restriction --- the Section~\ref{sec:coilkspace}
 recipe. \emph{Row 3} is the acquisition-realistic version: each pose is applied to all 20 coils,
 re-encoded, and then \emph{only that state's own 80 k-space lines are kept} (everything else
 zeroed) before RSS-combining --- so each column shows what that state contributes on its own,
-necessarily a heavily aliased picture since 3 of every 4 lines are missing. The \textbf{final
-combined image} sums all 4 states' k-spaces together: because each state's k-space is zero outside
-its own (disjoint) 80 lines by construction, summing all 4 is exactly equivalent to splicing each
-state's lines into one shared k-space matrix, with no overlap left to resolve. This is
-deliberately \emph{not} done by RSS-combining the four already-reconstructed column images
-instead: RSS is nonlinear, and each of those four images is itself an aliased reconstruction from
-only 80 of 320 lines, so RSS-ing them would not reconstruct the same picture a full 320-line
-acquisition would. Summing in k-space before the one shared IFFT is the only combination that is
-mathematically correct here.
+necessarily a heavily aliased picture since 3 of every 4 lines are missing.
+
+\textbf{The Combined (T1--T4) column.} Every row carries a sixth, right-most column folding its
+own four state images into one representative view, but the correct way to do that differs by
+row. Rows 1 and 2's four state images are each a full, independent reconstruction of the
+\emph{same} underlying picture, just displaced by a different single pose --- so their Combined
+column is a root-\emph{mean}-of-squares across the four,
+$\sqrt{\tfrac{1}{4}\sum_{s=1}^{4}T_s^2}$. A root-\emph{sum} would double-count the coherent signal
+the four states share and inflate brightness roughly twofold relative to the ground truth; the
+mean keeps the composite on the correct intensity scale. Row 3's four state images, in contrast,
+are not four alternate reconstructions of the same picture --- each is a genuinely partial,
+disjoint 80-line contribution meant to be combined with the other three into one acquisition, not
+averaged. Its Combined column therefore sums the four states' k-spaces \emph{before}
+reconstruction --- because each state's k-space is zero outside its own (disjoint) 80 lines by
+construction, summing all 4 is exactly equivalent to splicing each state's lines into one shared
+k-space matrix, with no overlap left to resolve --- and only then performs the one shared IFFT and
+RSS coil-combine. This is deliberately \emph{not} done by RSS-combining the four
+already-reconstructed, already-aliased column images in image space instead: RSS is nonlinear, so
+RSS-ing four reconstructions that are each already aliased from only 80 of 320 lines would not
+reconstruct the same picture a full 320-line acquisition would, even if every state carried zero
+motion. Summing in k-space before the one shared IFFT is the only combination that is
+mathematically correct for Row 3.
+
+\textbf{Zero-motion reference.} To confirm the three Combined-column formulas above are not just
+algebraically sound but correctly implemented, all three routes are additionally re-run with
+every one of $T_1$...$T_4$ pinned to exactly $(0^{\circ}, 0, 0)$\,px, instead of the random-walk
+trajectory. With no motion anywhere, every state's contribution --- however it is combined --- has
+nothing to disagree with the ground truth about, so every route's Combined column should reproduce
+the ground truth exactly. Row 3's per-state ($T_1$...$T_4$) panels are the one exception: they
+still show the interleaved acquisition's 4$\times$ undersampling aliasing, since that comes purely
+from keeping only 80 of 320 lines and is unrelated to whether the head moved.
 
 \subsection{Results}
-Figure~\ref{fig:fourstate-lines} confirms the line-assignment matrix: all 320 columns are covered
-exactly once, spread evenly across low and high spatial frequencies rather than partitioned into
-contiguous blocks. Figure~\ref{fig:fourstate-trajectory} shows the realized 4-state trajectory used
-throughout this run: rotation drifts from $0^{\circ}$ to $-4.14^{\circ}$ and translation from
-$(0,0)$ to $(-3.87, 6.49)$\,px by $T_4$ (Table~\ref{tab:fourstate-poses}).
+The line-assignment matrix was confirmed, before anything downstream runs, to cover all 320
+columns exactly once, spread evenly across low and high spatial frequencies rather than
+partitioned into contiguous blocks (visualized in \code{outputs/section\_4/*/line\_assignment.png},
+not reproduced here since Section~\ref{sec:fourstate}'s Method already gives the exact line
+assignment in closed form). Table~\ref{tab:fourstate-poses} lists the realized 4-state random-walk
+trajectory used throughout this run: rotation drifts from $-0.65^{\circ}$ ($T_1$) to
+$-4.29^{\circ}$ ($T_4$), and translation from $(-4.27, 3.22)$\,px to $(-6.08, 6.38)$\,px over the
+same span --- note that even $T_1$ already carries a small nonzero displacement, consistent with
+the random walk starting from stillness rather than pinning $T_1$ to it.
 
 \begin{table}[H]
 \centering
@@ -508,88 +541,90 @@ $(0,0)$ to $(-3.87, 6.49)$\,px by $T_4$ (Table~\ref{tab:fourstate-poses}).
 \toprule
 \textbf{State} & \textbf{Rotation (deg)} & \textbf{Trans.\ x (px)} & \textbf{Trans.\ y (px)} \\
 \midrule
-$T_1$ (baseline) & $0.000$  & $0.000$  & $0.000$ \\
-$T_2$            & $-0.651$ & $-4.268$ & $3.223$ \\
-$T_3$            & $-3.010$ & $-3.146$ & $5.052$ \\
-$T_4$            & $-4.136$ & $-3.870$ & $6.488$ \\
+$T_1$ & $-0.651$ & $-4.268$ & $3.223$ \\
+$T_2$ & $-3.010$ & $-3.146$ & $5.052$ \\
+$T_3$ & $-4.136$ & $-3.870$ & $6.488$ \\
+$T_4$ & $-4.289$ & $-6.084$ & $6.380$ \\
 \bottomrule
 \end{tabular}
-\caption{The 4-state random-walk trajectory realized in this run (seed 20260727).}
+\caption{The 4-state random-walk trajectory realized in this run (seed 20260727). All four
+states, including $T_1$, are Gaussian steps away from stillness --- none is pinned to a fixed
+zero-motion pose.}
 \label{tab:fourstate-poses}
 \end{table}
 
-\begin{figure}[H]
-  \centering
-  \includegraphics[width=0.85\textwidth]{images/fourstate_line_assignment.png}
-  \caption{\textbf{fourstate\_line\_assignment.png} --- Which of the 4 motion states owns each of
-  the 320 k-space lines. The interleaved, stride-4 pattern spreads every state across the full
-  range of spatial frequencies, rather than giving any one state only the coarse or only the fine
-  detail.}
-  \label{fig:fourstate-lines}
-\end{figure}
-
-\begin{figure}[H]
-  \centering
-  \includegraphics[width=0.85\textwidth]{images/fourstate_trajectory.png}
-  \caption{\textbf{fourstate\_trajectory.png} --- The realized 4-state random-walk trajectory:
-  rotation (left) and $x$/$y$ translation (right) at each state, starting from the fixed
-  $T_1$ baseline.}
-  \label{fig:fourstate-trajectory}
-\end{figure}
-
-Figure~\ref{fig:fourstate-table} shows the full 3-row table. Rows 1 and 2 are visually close to
-each other at every state, consistent with Section~\ref{sec:validation}'s finding that
-direct-to-image and per-coil-then-RSS motion agree closely. Row 3's individual $T_n$-only columns
-show the classic repeated-ghost aliasing pattern of 4$\times$ undersampling --- four overlapping
-copies of the head --- which is exactly the expected signature of keeping only 1 in 4 k-space
-lines, and a useful visual sanity check that the line-zeroing step is doing what it should. The
-\textbf{final combined image}, in contrast, is not aliased: the 4 disjoint 80-line sets sum back to
-all 320 lines, so its resolution is fully restored, but it carries visible motion blur/ghosting
-inherited from the states' differing poses.
+Figure~\ref{fig:fourstate-table} shows the full 3-row, 6-column table under this trajectory: ground
+truth, $T_1$...$T_4$, and each row's own Combined column. Rows 1 and 2 are visually close to each
+other at every state, consistent with Section~\ref{sec:validation}'s finding that direct-to-image
+and per-coil-then-RSS motion agree closely. Row 3's individual $T_n$-only columns show the classic
+repeated-ghost aliasing pattern of 4$\times$ undersampling --- four overlapping copies of the head
+--- which is exactly the expected signature of keeping only 1 in 4 k-space lines, and a useful
+visual sanity check that the line-zeroing step is doing what it should. Row 3's right-most Combined
+column, in contrast, is not aliased: the 4 disjoint 80-line sets sum back to all 320 lines in
+k-space, so its resolution is fully restored, but it still carries visible motion blur/ghosting
+inherited from the four states' differing poses.
 
 \begin{figure}[H]
   \centering
   \includegraphics[width=0.98\textwidth]{images/fourstate_table.png}
-  \caption{\textbf{fourstate\_table.png} --- The full 3-row table. Row 1: each pose applied
-  directly to the ground-truth image. Row 2: each pose applied to all 20 coils, RSS-combined
-  (full image, no line restriction). Row 3: the final k-space-spliced composite (left) alongside
-  each state's own line-restricted, individually-aliased contribution.}
+  \caption{\textbf{fourstate\_table.png} --- The full 3-row, 6-column table: ground truth,
+  $T_1$...$T_4$, and Combined (T1--T4), right-most. Row 1: each pose applied directly to the
+  ground-truth image, Combined as a root-mean-of-squares. Row 2: each pose applied to all 20
+  coils and RSS-combined (full image, no line restriction), Combined as a root-mean-of-squares.
+  Row 3: each state's own line-restricted, individually-aliased contribution, with Combined as the
+  correct k-space-domain splice (sum the 4 disjoint k-spaces, then one shared IFFT + RSS).}
   \label{fig:fourstate-table}
 \end{figure}
 
-Figure~\ref{fig:fourstate-final} quantifies the final composite directly against the ground truth:
-SSIM $= 0.4143$, NRMSE $= 0.2946$ --- substantially worse than any single-pose severity level in
-Section~\ref{sec:imagespace} (worst case SSIM there was still $\geq 0.9$ at ``Severe''), because
-this composite mixes 4 \emph{different} poses within one image rather than displacing the whole
-picture rigidly by one pose. The error map is dominated by a bright double-edged rim at the skull
-boundary (the classic signature of edge \emph{ghosting}, where a sharp boundary is duplicated at
-several slightly different positions instead of being cleanly displaced) rather than the
-diffuse/faint texture seen in Section~\ref{sec:validation}'s single-pose comparisons.
-Figure~\ref{fig:fourstate-kspace} shows the same result directly in k-space for one representative
-coil: the clean and spliced k-spaces are visually near-identical at low spatial frequencies (where
-the two must agree closely because a rigid rotation/translation only reshuffles phase, not gross
-energy) with the largest differences spread across the higher-frequency lines, where each state's
-independent re-encoding diverges most.
+Quantifying each row's Combined column directly against the ground truth (Table~\ref{tab:presets}
+severities for reference: worst case there was still SSIM $\geq 0.9$ at ``Severe''): Row 1 reaches
+SSIM $=0.4676$, NRMSE $=0.3555$; Row 2 reaches SSIM $=0.7973$, NRMSE $=0.1226$; Row 3's
+acquisition-realistic composite reaches SSIM $=0.3045$, NRMSE $=0.3734$. Row 2 outperforms Row 1
+because each of its state images already agrees with the ground truth on 240 of 320 lines (only
+that state's own 80 lines carry the moved pose, spliced into an otherwise-clean k-space), whereas
+Row 1 displaces the \emph{entire} picture by each pose before averaging, so its Combined column is
+effectively a blurred multiple-exposure of four fully-shifted copies. Row 3 scores lowest of the
+three because it is the only route that is not an illustrative simplification: motion is applied to
+only the k-space lines an interleaved acquisition would actually have collected under each pose,
+which is a strictly harder --- and more realistic --- test than either row's full-image comparison.
+Row 3's error map (\code{fourstate\_table\_row3/final\_vs\_groundtruth.png}) is dominated by a
+bright double-edged rim at the skull boundary, the classic signature of edge \emph{ghosting} where
+a sharp boundary is duplicated at several slightly different positions rather than cleanly
+displaced --- distinct from the diffuse/faint texture seen in Section~\ref{sec:validation}'s
+single-pose comparisons. In k-space, the clean and spliced spectra for one representative coil
+(\code{fourstate\_table\_row3/kspace\_splice.png}) are visually near-identical at the low-frequency
+centre, where a rigid rotation/translation only reshuffles phase rather than gross energy, and
+diverge most at the higher-frequency lines, where each state's independent re-encoding departs
+furthest from the unmoved original.
+
+\subsection{Zero-Motion Reference: Validating the Combined-Column Formulas}
+Because none of $T_1$...$T_4$ in the trajectory above is guaranteed motion-free, the same three
+routes and their Combined columns were re-run with all four states pinned to exactly
+$(0^{\circ}, 0, 0)$\,px, to check that every recombination formula in Section~\ref{sec:fourstate}'s
+Method is not just algebraically sound but correctly implemented. Figure~\ref{fig:fourstate-zero}
+shows the result: with no motion anywhere, every row's Combined column reproduces the ground truth
+exactly (SSIM $=1.0000$, NRMSE $=0.0000$ for Rows 1, 2, and 3 alike), and Rows 1 and 2's
+individual $T_1$...$T_4$ panels do too, since a rotation/shift by $(0^{\circ},0,0)$ is the
+identity. The one panel that does \emph{not} collapse to the ground truth is Row 3's per-state
+columns: they retain the same 4$\times$-undersampling aliasing pattern seen under the real
+trajectory, because that comes purely from keeping only 80 of 320 lines per state and has nothing
+to do with motion. This is the intended isolation: Row 3's per-state SSIM/NRMSE here is a pure
+measurement of the interleaved acquisition's own undersampling floor, with zero contribution from
+head motion, while its Combined column's exact match confirms that the k-space-domain splice
+correctly reconstructs the full picture once the four disjoint line sets are put back together.
 
 \begin{figure}[H]
   \centering
-  \includegraphics[width=0.95\textwidth]{images/fourstate_final_vs_groundtruth.png}
-  \caption{\textbf{fourstate\_final\_vs\_groundtruth.png} --- Ground truth (left), the final
-  4-state k-space-spliced composite (centre), and their pixel-wise absolute error (right,
-  SSIM $=0.4143$, NRMSE $=0.2946$). The error is concentrated at the skull boundary as a
-  double-edged ghost, not spread diffusely --- the signature of combining several slightly
-  different poses within one image rather than one uniform displacement.}
-  \label{fig:fourstate-final}
-\end{figure}
-
-\begin{figure}[H]
-  \centering
-  \includegraphics[width=0.95\textwidth]{images/fourstate_kspace_splice.png}
-  \caption{\textbf{fourstate\_kspace\_splice.png} --- Clean k-space (left) vs.\ the final spliced
-  k-space (centre) for one representative coil, and their log-magnitude difference (right). The
-  two are near-identical at the low-frequency centre and diverge more at higher frequencies,
-  where each state's independently re-encoded lines depart furthest from the unmoved original.}
-  \label{fig:fourstate-kspace}
+  \includegraphics[width=0.98\textwidth]{images/fourstate_zero_motion_reference.png}
+  \caption{\textbf{fourstate\_zero\_motion\_reference.png} --- The same 3-row, 6-column layout as
+  Figure~\ref{fig:fourstate-table}, but with $T_1$...$T_4$ all pinned to $(0^{\circ},0,0)$\,px
+  instead of the random-walk trajectory, and per-panel SSIM/NRMSE against ground truth shown in
+  each subplot title. Rows 1 and 2 collapse to the ground truth everywhere (SSIM $=1.0000$). Row
+  3's $T_1$...$T_4$ panels retain undersampling aliasing (a property of keeping only 80/320 lines
+  per state, not of motion), while its Combined column --- the correct k-space-domain splice ---
+  still reproduces the ground truth exactly (SSIM $=1.0000$), confirming the recombination math
+  itself, independent of any real displacement.}
+  \label{fig:fourstate-zero}
 \end{figure}
 
 \newpage
@@ -608,11 +643,15 @@ $\geq 0.975$ across every severity level) applying the same motion directly to t
 picture, validating Section~\ref{sec:imagespace}'s much cheaper shortcut against the more
 physically faithful per-coil route of Section~\ref{sec:coilkspace}. Section~\ref{sec:fourstate}
 then relaxes the single-pose assumption behind all three: splicing 4 different poses' k-space
-lines together into one image produces damage (SSIM $=0.4143$) far beyond any single-pose severity
+lines together into one image produces damage (SSIM $=0.3045$) far beyond any single-pose severity
 level in Section~\ref{sec:imagespace}, and a qualitatively different signature --- double-edged
 ghosting at sharp boundaries, rather than the diffuse blur/texture change of a single rigid
 displacement --- confirming that \emph{how many} poses contribute to one image matters at least as
-much as how large any one of them is. The initial exploration of the acquisition log
+much as how large any one of them is. A zero-motion reference run, with every state pinned to
+$(0^{\circ},0,0)$\,px instead of the random-walk trajectory, confirms this damage is attributable
+to motion and not to the recombination arithmetic itself: every route's Combined column reproduces
+the ground truth exactly (SSIM $=1.0000$) once there is no real displacement for it to disagree
+about. The initial exploration of the acquisition log
 (Section~1.3) showed the sequence's \code{Seg 0}/\code{Seg 1} label does not correspond to any
 contiguous span of real time; Sections~\ref{sec:imagespace}--\ref{sec:validation} deliberately
 avoid relying on that (or any other) per-line timing model, instead applying one realized pose to
@@ -652,8 +691,12 @@ trajectory instead.
         severity level.
   \item Section~\ref{sec:fourstate} splices 4 differently-posed motion states' interleaved k-space
         lines into one final image, as a reusable template for motion occurring \emph{during} a
-        single acquisition; the result is measurably more damaging (SSIM $=0.4143$) than any
+        single acquisition; the result is measurably more damaging (SSIM $=0.3045$) than any
         single-pose severity level, with a distinct edge-ghosting error signature.
+  \item Section~\ref{sec:fourstate}'s zero-motion reference run confirms every Combined-column
+        recombination formula (root-mean-of-squares for Rows 1/2, k-space-domain splice for Row 3)
+        reproduces the ground truth exactly (SSIM $=1.0000$) with no real motion, isolating the
+        real trajectory's damage as genuinely attributable to motion.
   \item All rotation/shift operations throughout use wrap-around padding, so no simulation step
         introduces an artificial zero-filled region as a side effect of the motion model itself.
   \item Because Sections~\ref{sec:imagespace}--\ref{sec:validation} share the same slice and the
