@@ -47,7 +47,7 @@
   {\Huge\bfseries MRI Motion Correction}\\[0.3cm]
   {\Large A Physics-Based Simulation Study of Rigid-Body Motion Artifacts}
 }
-\author{Ishan Malik}
+\author{Ishan Malik and Ilias Giannakopoulos}
 \date{\today}
 
 \begin{document}
@@ -486,35 +486,41 @@ acquisition's undersampling alone, independent of any real displacement.
 
 \textbf{Three views of the same 4 poses, per state.} \emph{Row 1} applies each pose directly to
 the finished ground-truth image (no coils, no k-space at all) --- the Section~\ref{sec:imagespace}
-recipe. \emph{Row 2} applies each pose to all 20 coil images and RSS-combines, using the pose's
-entire moved image with no line restriction --- the Section~\ref{sec:coilkspace}/\ref{sec:validation}
-recipe. \emph{Row 3} is the acquisition-realistic version: each pose is applied to all 20 coils,
-re-encoded, and then \emph{only that state's own 80 k-space lines are kept} (everything else
-zeroed) before RSS-combining --- so each column shows what that state contributes on its own,
-necessarily a heavily aliased picture since 3 of every 4 lines are missing.
+recipe. \emph{Row 2} applies each pose to all 20 coil images, re-encodes, and then splices
+\emph{only that state's own 80 k-space lines} into the original, fully-sampled clean k-space
+(the other 240 lines are left untouched) before RSS-combining --- this isolates what that state's
+motion alone contributes, against an otherwise-clean backdrop. \emph{Row 3} is the
+acquisition-realistic version: each pose is applied to all 20 coils, re-encoded, and then
+\emph{only that state's own 80 k-space lines are kept} (everything else zeroed) before
+RSS-combining --- so each column shows what that state contributes on its own, necessarily a
+heavily aliased picture since 3 of every 4 lines are missing.
 
 \textbf{The Combined (T1--T4) column.} Every row carries a sixth, right-most column folding its
 own four state images into one representative view, but the correct way to do that differs by
-row. Rows 1 and 2's four state images are each a full, independent reconstruction of the
-\emph{same} underlying picture, just displaced by a different single pose --- so their Combined
-column is a root-\emph{mean}-of-squares across the four,
-$\sqrt{\tfrac{1}{4}\sum_{s=1}^{4}T_s^2}$. A root-\emph{sum} would double-count the coherent signal
-the four states share and inflate brightness roughly twofold relative to the ground truth; the
-mean keeps the composite on the correct intensity scale. Row 3's four state images, in contrast,
-are not four alternate reconstructions of the same picture --- each is a genuinely partial,
-disjoint 80-line contribution meant to be combined with the other three into one acquisition, not
-averaged. Its Combined column therefore sums the four states' k-spaces \emph{before}
-reconstruction --- because each state's k-space is zero outside its own (disjoint) 80 lines by
-construction, summing all 4 is exactly equivalent to splicing each state's lines into one shared
-k-space matrix, with no overlap left to resolve --- and only then performs the one shared IFFT and
-RSS coil-combine. This is deliberately \emph{not} done by RSS-combining the four
+row. Row 1's four state images are each a full, independent reconstruction of the \emph{same}
+underlying picture, just displaced by a different single pose --- so its Combined column is a
+root-\emph{mean}-of-squares across the four, $\sqrt{\tfrac{1}{4}\sum_{s=1}^{4}T_s^2}$. A
+root-\emph{sum} would double-count the coherent signal the four states share and inflate
+brightness roughly twofold relative to the ground truth; the mean keeps the composite on the
+correct intensity scale. Rows 2 and 3's four state images, in contrast, are not four alternate
+reconstructions of the same picture --- each is a genuinely partial, disjoint 80-line contribution
+meant to be combined with the other three into one acquisition, not averaged: once all four
+states are combined, every one of the 320 lines is owned by exactly one state, so there is no
+clean backdrop left over even for Row 2. Both rows' Combined columns therefore sum the four
+states' k-spaces \emph{before} reconstruction --- because each state's k-space contribution is
+zero (Row 3) or already carries that state's own line values (Row 2) outside its own (disjoint) 80
+lines, summing all 4 is exactly equivalent to splicing each state's lines into one shared k-space
+matrix, with no overlap left to resolve --- and only then performs the one shared IFFT and RSS
+coil-combine. This is deliberately \emph{not} done by RSS-combining the four
 already-reconstructed, already-aliased column images in image space instead: RSS is nonlinear, so
-RSS-ing four reconstructions that are each already aliased from only 80 of 320 lines would not
-reconstruct the same picture a full 320-line acquisition would, even if every state carried zero
-motion. Summing in k-space before the one shared IFFT is the only combination that is
-mathematically correct for Row 3.
+RSS-ing four reconstructions that are each already aliased from only 80 of 320 lines (or a
+80/240-line clean/moved mix) would not reconstruct the same picture a full 320-line acquisition
+would, even if every state carried zero motion. Summing in k-space before the one shared IFFT is
+the only combination that is mathematically correct for Rows 2 and 3 --- and because both rows
+apply the identical poses to the identical disjoint line sets, this makes their Combined columns
+algebraically the same image.
 
-\textbf{Zero-motion reference.} To confirm the three Combined-column formulas above are not just
+\textbf{Zero-motion reference.} To confirm the Combined-column formulas above are not just
 algebraically sound but correctly implemented, all three routes are additionally re-run with
 every one of $T_1$...$T_4$ pinned to exactly $(0^{\circ}, 0, 0)$\,px, instead of the random-walk
 trajectory. With no motion anywhere, every state's contribution --- however it is combined --- has
@@ -559,10 +565,11 @@ other at every state, consistent with Section~\ref{sec:validation}'s finding tha
 and per-coil-then-RSS motion agree closely. Row 3's individual $T_n$-only columns show the classic
 repeated-ghost aliasing pattern of 4$\times$ undersampling --- four overlapping copies of the head
 --- which is exactly the expected signature of keeping only 1 in 4 k-space lines, and a useful
-visual sanity check that the line-zeroing step is doing what it should. Row 3's right-most Combined
-column, in contrast, is not aliased: the 4 disjoint 80-line sets sum back to all 320 lines in
-k-space, so its resolution is fully restored, but it still carries visible motion blur/ghosting
-inherited from the four states' differing poses.
+visual sanity check that the line-zeroing step is doing what it should. Row 2's and Row 3's
+right-most Combined columns, in contrast, are not aliased and are visually identical to each
+other: the 4 disjoint 80-line sets sum back to all 320 lines in k-space, so resolution is fully
+restored, but the composite still carries visible motion blur/ghosting inherited from the four
+states' differing poses.
 
 \begin{figure}[H]
   \centering
@@ -570,28 +577,36 @@ inherited from the four states' differing poses.
   \caption{\textbf{fourstate\_table.png} --- The full 3-row, 6-column table: ground truth,
   $T_1$...$T_4$, and Combined (T1--T4), right-most. Row 1: each pose applied directly to the
   ground-truth image, Combined as a root-mean-of-squares. Row 2: each pose applied to all 20
-  coils and RSS-combined (full image, no line restriction), Combined as a root-mean-of-squares.
-  Row 3: each state's own line-restricted, individually-aliased contribution, with Combined as the
-  correct k-space-domain splice (sum the 4 disjoint k-spaces, then one shared IFFT + RSS).}
+  coils and spliced into an otherwise-clean k-space (only that state's own 80 lines carry
+  motion), with Combined as the correct k-space-domain splice (sum the 4 states' own-line
+  contributions, then one shared IFFT + RSS). Row 3: each state's own line-restricted,
+  individually-aliased contribution (everything else zeroed), with Combined as the same
+  k-space-domain splice --- algebraically identical to Row 2's Combined column, since both rows
+  apply the same 4 poses to the same disjoint line sets.}
   \label{fig:fourstate-table}
 \end{figure}
 
 Quantifying each row's Combined column directly against the ground truth (Table~\ref{tab:presets}
 severities for reference: worst case there was still SSIM $\geq 0.9$ at ``Severe''): Row 1 reaches
-SSIM $=0.4676$, NRMSE $=0.3555$; Row 2 reaches SSIM $=0.7973$, NRMSE $=0.1226$; Row 3's
-acquisition-realistic composite reaches SSIM $=0.3045$, NRMSE $=0.3734$. Row 2 outperforms Row 1
-because each of its state images already agrees with the ground truth on 240 of 320 lines (only
-that state's own 80 lines carry the moved pose, spliced into an otherwise-clean k-space), whereas
-Row 1 displaces the \emph{entire} picture by each pose before averaging, so its Combined column is
-effectively a blurred multiple-exposure of four fully-shifted copies. Row 3 scores lowest of the
-three because it is the only route that is not an illustrative simplification: motion is applied to
-only the k-space lines an interleaved acquisition would actually have collected under each pose,
-which is a strictly harder --- and more realistic --- test than either row's full-image comparison.
-Row 3's error map (\code{fourstate\_table\_row3/final\_vs\_groundtruth.png}) is dominated by a
-bright double-edged rim at the skull boundary, the classic signature of edge \emph{ghosting} where
-a sharp boundary is duplicated at several slightly different positions rather than cleanly
-displaced --- distinct from the diffuse/faint texture seen in Section~\ref{sec:validation}'s
-single-pose comparisons. In k-space, the clean and spliced spectra for one representative coil
+SSIM $=0.4676$, NRMSE $=0.3555$; Rows 2 and 3's acquisition-realistic composite both reach
+SSIM $=0.3045$, NRMSE $=0.3734$ --- identical figures, as expected, since Rows 2 and 3 apply the
+same 4 poses to the same disjoint 80-line sets and their Combined columns sum those contributions
+in k-space before the one shared IFFT, so \emph{invFFT}'s linearity makes the two Combined images
+the same array, not merely similar. Rows 2 and 3 both score lower than Row 1 because, once
+combined, every one of the 320 lines is owned by exactly one of the four differently-posed states
+--- there is no clean, unmoved backdrop left anywhere in the composite --- whereas Row 1 displaces
+the \emph{entire} picture by each pose and then root-mean-of-squares four full copies together, so
+its Combined column is effectively a blurred multiple-exposure that still shares most of its
+structure with the unmoved ground truth. Rows 2/3 are the only route that is not an illustrative
+simplification: motion is applied to only the k-space lines an interleaved acquisition would
+actually have collected under each pose, which is a strictly harder --- and more realistic --- test
+than Row 1's full-image comparison. The Combined column's error map
+(\code{fourstate\_table\_row3/final\_vs\_groundtruth.png}, identical to
+\code{fourstate\_table\_row2/final\_vs\_groundtruth.png}) is dominated by a bright double-edged rim
+at the skull boundary, the classic signature of edge \emph{ghosting} where a sharp boundary is
+duplicated at several slightly different positions rather than cleanly displaced --- distinct from
+the diffuse/faint texture seen in Section~\ref{sec:validation}'s single-pose comparisons. In
+k-space, the clean and spliced spectra for one representative coil
 (\code{fourstate\_table\_row3/kspace\_splice.png}) are visually near-identical at the low-frequency
 centre, where a rigid rotation/translation only reshuffles phase rather than gross energy, and
 diverge most at the higher-frequency lines, where each state's independent re-encoding departs
@@ -694,7 +709,7 @@ trajectory instead.
         single acquisition; the result is measurably more damaging (SSIM $=0.3045$) than any
         single-pose severity level, with a distinct edge-ghosting error signature.
   \item Section~\ref{sec:fourstate}'s zero-motion reference run confirms every Combined-column
-        recombination formula (root-mean-of-squares for Rows 1/2, k-space-domain splice for Row 3)
+        recombination formula (root-mean-of-squares for Row 1, k-space-domain splice for Rows 2/3)
         reproduces the ground truth exactly (SSIM $=1.0000$) with no real motion, isolating the
         real trajectory's damage as genuinely attributable to motion.
   \item All rotation/shift operations throughout use wrap-around padding, so no simulation step
